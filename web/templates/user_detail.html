@@ -1138,6 +1138,9 @@ function showToast(message, type = 'info') {
     });
 }
 
+// Имена уже отслеживаемых чатов: chat_id -> отображаемое имя
+const monitoredChatNames = {{ monitored_chat_names | tojson }};
+
 // Остальные функции...
 async function loadAvailableChats() {
     const container = document.getElementById('available-chats-container');
@@ -1156,6 +1159,8 @@ async function loadAvailableChats() {
                 const icon = chatType === 'group' ? 'fa-users' : 'fa-user';
                 const badgeClass = chatType === 'group' ? 'bg-primary' : 'bg-success';
                 const badgeText = chatType === 'group' ? 'Группа' : 'Личный';
+                const monitoredName = monitoredChatNames[chat.id];
+                const isMonitored = monitoredName !== undefined;
 
                 html += `
                     <div class="d-flex justify-content-between align-items-center border rounded p-2 mb-2">
@@ -1163,17 +1168,22 @@ async function loadAvailableChats() {
                             <i class="fas ${icon} me-2"></i>
                             <div>
                                 <strong>${chat.name}</strong>
+                                ${isMonitored && monitoredName !== chat.name ? `<br><small class="text-muted">отслеживается как «${monitoredName}»</small>` : ''}
                                 <br><small class="text-muted">${chat.id}</small>
                             </div>
                         </div>
                         <div class="d-flex align-items-center">
                             <span class="badge ${badgeClass} me-2">${badgeText}</span>
+                            ${isMonitored ? `
+                            <button class="btn btn-sm btn-outline-secondary" disabled>
+                                ✓ Добавлен
+                            </button>` : `
                             <button class="btn btn-sm btn-outline-success add-chat-btn"
                                     data-chat-id="${encodeURIComponent(chat.id)}"
                                     data-chat-name="${encodeURIComponent(chat.name)}"
                                     data-chat-type="${chatType}">
                                 <i class="fas fa-plus"></i> Добавить
-                            </button>
+                            </button>`}
                         </div>
                     </div>
                 `;
@@ -1529,6 +1539,22 @@ document.addEventListener('DOMContentLoaded', function() {
 
     // Инициализируем настройки каналов при загрузке
     toggleChannelSettings();
+
+    // Показываем результат добавления чата из query-параметра
+    const msgParam = new URLSearchParams(window.location.search).get('msg');
+    if (msgParam) {
+        const msgToasts = {
+            'added': ['Чат добавлен', 'success'],
+            'reactivated': ['Чат снова активен', 'success'],
+            'exists': ['Этот чат уже отслеживается', 'info']
+        };
+        const toastData = msgToasts[msgParam];
+        if (toastData) {
+            showToast(toastData[0], toastData[1]);
+        }
+        // Убираем msg из URL, чтобы F5 не повторял уведомление
+        history.replaceState({}, '', window.location.pathname);
+    }
 });
 
 // Cleanup intervals при уходе со страницы

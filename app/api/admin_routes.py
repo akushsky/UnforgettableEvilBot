@@ -60,18 +60,32 @@ async def add_monitored_chat(
         )
     )
 
-    if existing_chat:
-        if not existing_chat.is_active:
-            existing_chat.is_active = True
-            db.commit()
-    else:
+    if not existing_chat:
         new_chat = MonitoredChat(
             user_id=user_id, chat_id=chat_id, chat_name=chat_name, chat_type=chat_type
         )
         db.add(new_chat)
         db.commit()
+        logger.info(f"User {user_id}: chat {chat_id} added for monitoring")
+        return RedirectResponse(
+            url=f"/admin/users/{user_id}?msg=added", status_code=303
+        )
 
-    return RedirectResponse(url=f"/admin/users/{user_id}", status_code=303)
+    if not existing_chat.is_active:
+        existing_chat.is_active = True
+        if existing_chat.chat_name != chat_name:
+            existing_chat.chat_name = chat_name
+        db.commit()
+        logger.info(f"User {user_id}: chat {chat_id} reactivated")
+        return RedirectResponse(
+            url=f"/admin/users/{user_id}?msg=reactivated", status_code=303
+        )
+
+    if existing_chat.chat_name != chat_name:
+        existing_chat.chat_name = chat_name
+        db.commit()
+    logger.info(f"User {user_id}: chat {chat_id} is already monitored")
+    return RedirectResponse(url=f"/admin/users/{user_id}?msg=exists", status_code=303)
 
 
 @router.post("/users/{user_id}/chats/{chat_id}/remove")

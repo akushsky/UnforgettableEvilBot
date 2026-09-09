@@ -103,12 +103,17 @@ async def user_detail(user_id: int, request: Request, db: Session = Depends(get_
     else:
         digest_block_reason = None
 
+    monitored_chat_names = {
+        c.chat_id: (c.custom_name or c.chat_name) for c in monitored_chats
+    }
+
     return templates.TemplateResponse(
         request,
         "user_detail.html",
         context={
             "user": user,
             "monitored_chats": monitored_chats,
+            "monitored_chat_names": monitored_chat_names,
             "last_digest": last_digest,
             "total_digests": total_digests,
             "successful_digests": successful_digests,

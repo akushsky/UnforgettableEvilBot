@@ -122,13 +122,13 @@ def test_add_monitored_chat_success(mock_repo_factory, client, mock_db):
     )
 
     assert response.status_code == 303
-    assert response.headers.get("location") == "/admin/users/1"
+    assert response.headers.get("location") == "/admin/users/1?msg=added"
     mock_db.add.assert_called_once()
     mock_db.commit.assert_called()
 
 
 @patch("app.api.admin_routes.repository_factory")
-def test_add_monitored_chat_already_exists(mock_repo_factory, client):
+def test_add_monitored_chat_already_exists(mock_repo_factory, client, mock_db):
     """Test POST /admin/users/{user_id}/chats/add reactivates existing inactive chat."""
     mock_user_repo = Mock()
     mock_user_repo.get_by_id_or_404.return_value = Mock()
@@ -136,6 +136,7 @@ def test_add_monitored_chat_already_exists(mock_repo_factory, client):
 
     existing_chat = Mock()
     existing_chat.is_active = False
+    existing_chat.chat_name = "My Chat"
     mock_chat_repo = Mock()
     mock_chat_repo.get_by_user_and_chat_id.return_value = existing_chat
     mock_repo_factory.get_monitored_chat_repository.return_value = mock_chat_repo
@@ -146,7 +147,115 @@ def test_add_monitored_chat_already_exists(mock_repo_factory, client):
     )
 
     assert response.status_code == 303
+    assert response.headers.get("location") == "/admin/users/1?msg=reactivated"
     assert existing_chat.is_active is True
+    assert existing_chat.chat_name == "My Chat"
+    mock_db.commit.assert_called_once()
+
+
+@patch("app.api.admin_routes.repository_factory")
+def test_add_monitored_chat_reactivated_name_updated(
+    mock_repo_factory, client, mock_db
+):
+    """Test reactivation also refreshes a stale chat name."""
+    mock_user_repo = Mock()
+    mock_user_repo.get_by_id_or_404.return_value = Mock()
+    mock_repo_factory.get_user_repository.return_value = mock_user_repo
+
+    existing_chat = Mock()
+    existing_chat.is_active = False
+    existing_chat.chat_name = "Old Name"
+    mock_chat_repo = Mock()
+    mock_chat_repo.get_by_user_and_chat_id.return_value = existing_chat
+    mock_repo_factory.get_monitored_chat_repository.return_value = mock_chat_repo
+
+    response = client.post(
+        "/admin/users/1/chats/add",
+        data={"chat_id": "wa_chat_123", "chat_name": "New Name", "chat_type": "group"},
+    )
+
+    assert response.status_code == 303
+    assert response.headers.get("location") == "/admin/users/1?msg=reactivated"
+    assert existing_chat.is_active is True
+    assert existing_chat.chat_name == "New Name"
+    mock_db.add.assert_not_called()
+    mock_db.commit.assert_called_once()
+
+
+@patch("app.api.admin_routes.repository_factory")
+def test_add_monitored_chat_active_noop(mock_repo_factory, client, mock_db):
+    """Test POST /admin/users/{user_id}/chats/add is a no-op for an active chat."""
+    mock_user_repo = Mock()
+    mock_user_repo.get_by_id_or_404.return_value = Mock()
+    mock_repo_factory.get_user_repository.return_value = mock_user_repo
+
+    existing_chat = Mock()
+    existing_chat.is_active = True
+    existing_chat.chat_name = "My Chat"
+    mock_chat_repo = Mock()
+    mock_chat_repo.get_by_user_and_chat_id.return_value = existing_chat
+    mock_repo_factory.get_monitored_chat_repository.return_value = mock_chat_repo
+
+    response = client.post(
+        "/admin/users/1/chats/add",
+        data={"chat_id": "wa_chat_123", "chat_name": "My Chat", "chat_type": "group"},
+    )
+
+    assert response.status_code == 303
+    assert response.headers.get("location") == "/admin/users/1?msg=exists"
+    mock_db.add.assert_not_called()
+    mock_db.commit.assert_not_called()
+
+
+@patch("app.api.admin_routes.repository_factory")
+def test_add_monitored_chat_active_name_updated(mock_repo_factory, client, mock_db):
+    """Test POST /admin/users/{user_id}/chats/add updates a stale chat name."""
+    mock_user_repo = Mock()
+    mock_user_repo.get_by_id_or_404.return_value = Mock()
+    mock_repo_factory.get_user_repository.return_value = mock_user_repo
+
+    existing_chat = Mock()
+    existing_chat.is_active = True
+    existing_chat.chat_name = "Old Name"
+    mock_chat_repo = Mock()
+    mock_chat_repo.get_by_user_and_chat_id.return_value = existing_chat
+    mock_repo_factory.get_monitored_chat_repository.return_value = mock_chat_repo
+
+    response = client.post(
+        "/admin/users/1/chats/add",
+        data={"chat_id": "wa_chat_123", "chat_name": "New Name", "chat_type": "group"},
+    )
+
+    assert response.status_code == 303
+    assert response.headers.get("location") == "/admin/users/1?msg=exists"
+    assert existing_chat.chat_name == "New Name"
+    mock_db.add.assert_not_called()
+    mock_db.commit.assert_called_once()
+
+
+@patch("app.api.admin_routes.repository_factory")
+def test_add_monitored_chat_non_ascii_name(mock_repo_factory, client, mock_db):
+    """Test POST /admin/users/{user_id}/chats/add stores a non-ASCII name as-is."""
+    chat_name = 'ז4 הורים תשפ"ז'
+
+    mock_user_repo = Mock()
+    mock_user_repo.get_by_id_or_404.return_value = Mock()
+    mock_repo_factory.get_user_repository.return_value = mock_user_repo
+
+    mock_chat_repo = Mock()
+    mock_chat_repo.get_by_user_and_chat_id.return_value = None
+    mock_repo_factory.get_monitored_chat_repository.return_value = mock_chat_repo
+
+    response = client.post(
+        "/admin/users/1/chats/add",
+        data={"chat_id": "wa_chat_123", "chat_name": chat_name, "chat_type": "group"},
+    )
+
+    assert response.status_code == 303
+    assert response.headers.get("location") == "/admin/users/1?msg=added"
+    mock_db.add.assert_called_once()
+    added_chat = mock_db.add.call_args.args[0]
+    assert added_chat.chat_name == chat_name
 
 
 @patch("app.api.admin_routes.repository_factory")
