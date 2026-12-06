@@ -1,0 +1,36 @@
+.git
+.gitignore
+.worktrees/
+.dockerignore
+Dockerfile
+docker-compose*.yml
+
+# Local env / secrets / session material — never in the image
+.env
+.env.*
+whatsapp_sessions/
+**/whatsapp_sessions/
+whatsapp_bridge/sessions/
+whatsapp_bridge/node_modules/
+whatsapp_bridge/failed_forwards/
+*.log
+logs/
+
+# Python caches / venvs / test artifacts
+__pycache__/
+*.pyc
+.venv/
+.venv-*/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage*
+tests/
+
+# Tooling dirs and stray docs not needed at runtime
+.claude/
+.cursor/
+.devin/
+bunny-api-docs.json
+uv.lock

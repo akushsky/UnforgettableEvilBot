@@ -59,28 +59,40 @@ belong to `whatsapp-web.js`, which this project no longer uses.
 - When a new user pairs (QR scan).
 - When an existing socket drops (automatic reconnect).
 
-## Bridge internals (`whatsapp_bridge/bridge.js`)
+## Bridge internals (`whatsapp_bridge/`)
 
-```javascript
-class BaileysWhatsAppBridge {
-  constructor() {
-    this.clients = new Map();           // userId -> WASocket
-    this.clientStates = new Map();      // userId -> state info
-    this.qrCodes = new Map();           // userId -> qr string
-    this.reconnectTimeouts = new Map(); // userId -> timeout
-    this.persistentChats = new Map();   // userId -> cached chats
-  }
-}
-```
+`bridge.js` is a two-line entry (`import './src/index.js'`); the code lives in
+`whatsapp_bridge/src/` as an ESM modular codebase on `@whiskeysockets/baileys`
+7.1.x (pinned — see `whatsapp_bridge/README.md` for the layout). Key pieces:
+
+- `session/session.js` — explicit state machine: `idle`, `starting`,
+  `awaiting_qr`, `awaiting_pair_code`, `connecting`, `open`, `reconnecting`,
+  `degraded`, `pairing_blocked`, `logged_out`, `suspended`.
+- `session/manager.js` — per-user serialized command queue, socket-creation
+  rate limit, `/restore-all`.
+- `pipeline/` — normalize -> bounded queue -> forwarder (retries) -> durable
+  JSONL outbox that replays failed forwards every 60 s.
+- `http/server.js` — Express API; every route except `GET /health` requires the
+  `X-Bridge-Secret` header (`BRIDGE_API_SECRET`, default `BRIDGE_WEBHOOK_SECRET`).
 
 Key behaviours:
 
 - Connection state is persisted to `${WHATSAPP_SESSION_PATH}/client_states.json`
   (older builds wrote it into the bridge working directory; that legacy file is
-  migrated on startup).
+  migrated on startup) with debounced atomic writes.
+- Sockets are created with `autoConnect: false` + `reconnect: false`; the
+  manager owns reconnection (backoff 30 s -> 10 min, capped per hour).
+- A new QR/pairing socket is opened only on an explicit `POST /initialize` or
+  `POST /pair-code` — pairing failures are terminal (`pairing_blocked`) instead
+  of silently respawning sockets.
+- The session folder is **never** deleted by `/disconnect` (including
+  `reason=user_suspended`), `/reconnect` or `/restore-all`; suspension now
+  survives a restart without a new QR scan. Only `POST /cleanup/:userId`
+  deletes session material.
 - Stale persisted state can be cleared with `POST /cleanup-stale-state` — see
   [WHATSAPP_BRIDGE_TROUBLESHOOTING.md](WHATSAPP_BRIDGE_TROUBLESHOOTING.md).
-- Graceful shutdown flushes state before exiting.
+- Graceful shutdown flushes state before exiting; `unhandledRejection` /
+  `uncaughtException` also flush and exit so the container can restart cleanly.
 
 ## Inbound message flow
 
