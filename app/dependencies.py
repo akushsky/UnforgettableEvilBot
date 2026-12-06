@@ -33,7 +33,7 @@ def get_telegram_service() -> TelegramService:
 
 @lru_cache(maxsize=1)
 def get_whatsapp_service() -> WhatsAppService:
-    return WhatsAppService(settings.WHATSAPP_SESSION_PATH, settings.WHATSAPP_BRIDGE_URL)
+    return WhatsAppService(settings.WHATSAPP_BRIDGE_URL)
 
 
 @lru_cache(maxsize=1)
