@@ -6,9 +6,11 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship
@@ -30,7 +32,6 @@ class User(Base):  # type: ignore[misc,valid-type]
     whatsapp_connected = Column(Boolean, default=False)
     whatsapp_session_id = Column(String(100), nullable=True)
     whatsapp_last_seen = Column(DateTime, nullable=True)  # New field
-    whatsapp_auto_reconnect = Column(Boolean, default=True)  # New field
 
     # Telegram settings
     telegram_channel_id = Column(String(100), nullable=True)
@@ -45,6 +46,12 @@ class User(Base):  # type: ignore[misc,valid-type]
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    # Indexes that exist in the database (b2419b8e0ca6_add_performance_indexes)
+    __table_args__ = (
+        Index("idx_users_whatsapp_connected", "whatsapp_connected"),
+        Index("idx_users_whatsapp_last_seen", "whatsapp_last_seen"),
+    )
 
     # Relationships
     monitored_chats = relationship("MonitoredChat", back_populates="user")
@@ -61,6 +68,7 @@ class MonitoredChat(Base):  # type: ignore[misc,valid-type]
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     chat_id = Column(String(100), nullable=False)
+    chat_id_alt = Column(String(100), nullable=True, index=True)  # Alternate JID form
     chat_name = Column(String(200), nullable=False)
     custom_name = Column(String(200), nullable=True)  # Custom Russian name for the chat
     chat_type = Column(String(20), nullable=False)  # 'group' or 'private'
@@ -69,6 +77,13 @@ class MonitoredChat(Base):  # type: ignore[misc,valid-type]
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    # Indexes/constraints that exist in the database (see migrations)
+    __table_args__ = (
+        UniqueConstraint("user_id", "chat_id", name="uq_monitored_chats_user_chat"),
+        Index("idx_monitored_chats_user_active", "user_id", "is_active"),
+        Index("idx_monitored_chats_auto_added", "auto_added"),
+    )
 
     # Relationships
     user = relationship("User", back_populates="monitored_chats")
@@ -96,6 +111,14 @@ class WhatsAppMessage(Base):  # type: ignore[misc,valid-type]
 
     created_at = Column(DateTime, default=datetime.utcnow)
 
+    # Indexes that exist in the database (b2419b8e0ca6_add_performance_indexes)
+    __table_args__ = (
+        Index("idx_whatsapp_messages_chat_timestamp", "chat_id", "timestamp"),
+        Index("idx_whatsapp_messages_importance", "importance_score"),
+        Index("idx_whatsapp_messages_processed", "is_processed"),
+        Index("idx_whatsapp_messages_ai_analyzed", "ai_analyzed"),
+    )
+
     # Relationships
     chat = relationship("MonitoredChat", back_populates="messages")
 
@@ -121,6 +144,12 @@ class DigestLog(Base):  # type: ignore[misc,valid-type]
 
     created_at = Column(DateTime, default=datetime.utcnow)
 
+    # Indexes that exist in the database (b2419b8e0ca6_add_performance_indexes)
+    __table_args__ = (
+        Index("idx_digest_logs_user_created", "user_id", "created_at"),
+        Index("idx_digest_logs_telegram_sent", "telegram_sent"),
+    )
+
     # Relationships
     user = relationship("User", back_populates="digest_logs")
 
@@ -142,6 +171,12 @@ class SystemLog(Base):  # type: ignore[misc,valid-type]
     )  # 'info', 'warning', 'error', 'critical'
 
     created_at = Column(DateTime, default=datetime.utcnow)
+
+    # Indexes that exist in the database (b2419b8e0ca6_add_performance_indexes)
+    __table_args__ = (
+        Index("idx_system_logs_user_event", "user_id", "event_type"),
+        Index("idx_system_logs_severity_created", "severity", "created_at"),
+    )
 
 
 # New model for storing user configuration
@@ -193,7 +228,7 @@ class DigestPreference(Base):  # type: ignore[misc,valid-type]
 
     id = Column(Integer, primary_key=True, index=True)
     name = Column(
-        String(50), unique=True, nullable=False
+        String(50), unique=True, index=True, nullable=False
     )  # 'telegram', 'whatsapp', etc.
     display_name = Column(String(100), nullable=False)  # 'Telegram', 'WhatsApp', etc.
     description = Column(Text, nullable=True)
