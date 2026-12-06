@@ -1,6 +1,8 @@
 import asyncio
 from typing import Any
 
+import openai
+
 from app.core.base_service import BaseService
 from app.middleware.circuit_breaker import CircuitBreaker, CircuitBreakerOpenError
 from app.middleware.openai_rate_limiter import RateLimitExceeded, openai_rate_limiter
@@ -46,11 +48,22 @@ class OpenAIService(BaseService):
             expected_exception=Exception,
         )
 
+    # Errors that will never succeed on retry: auth/permission failures and
+    # request/response validation problems (e.g. empty model content).
+    _NON_RETRYABLE_ERRORS = (
+        openai.AuthenticationError,
+        openai.PermissionDeniedError,
+        openai.BadRequestError,
+        ValueError,
+    )
+
     async def _retry_with_backoff(self, func, *args, **kwargs):
         """Universal retry function with exponential backoff"""
         for attempt in range(self.max_retries):
             try:
                 return await func(*args, **kwargs)
+            except self._NON_RETRYABLE_ERRORS:
+                raise
             except Exception as e:
                 if attempt == self.max_retries - 1:  # last attempt
                     self.logger.error(f"All retry attempts failed: {e}")

@@ -23,7 +23,12 @@ class OpenAIClient(BaseService):
         if not settings.OPENAI_API_KEY:
             raise ValueError("OPENAI_API_KEY is required but not configured")
 
-        self.client = openai.AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
+        # Explicit request timeout (SDK default is 600s) and bounded retries.
+        self.client = openai.AsyncOpenAI(
+            api_key=settings.OPENAI_API_KEY,
+            timeout=60.0,
+            max_retries=2,
+        )
 
     async def make_request(
         self,

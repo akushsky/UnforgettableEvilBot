@@ -453,3 +453,53 @@ class TestOpenAIService:
             assert result == "result"
             mock_limiter.wait_if_needed.assert_called_once()
             mock_func.assert_called_once_with("arg1", kwarg1="value1")
+
+    @patch("asyncio.sleep")
+    async def test_retry_with_backoff_auth_error_not_retried(self, mock_sleep):
+        """Authentication failures must fail fast, not burn retries"""
+        import httpx
+        import openai
+
+        request = httpx.Request("POST", "https://api.openai.com/v1")
+        response = httpx.Response(401, request=request)
+        mock_func = AsyncMock(
+            side_effect=openai.AuthenticationError(
+                message="invalid key", response=response, body=None
+            )
+        )
+
+        with pytest.raises(openai.AuthenticationError):
+            await self.service._retry_with_backoff(mock_func)
+
+        assert mock_func.call_count == 1
+        mock_sleep.assert_not_called()
+
+    @patch("asyncio.sleep")
+    async def test_retry_with_backoff_validation_error_not_retried(self, mock_sleep):
+        """ValueError (e.g. empty content) is a validation failure - no retry"""
+        mock_func = AsyncMock(side_effect=ValueError("OpenAI returned empty content"))
+
+        with pytest.raises(ValueError, match="empty content"):
+            await self.service._retry_with_backoff(mock_func)
+
+        assert mock_func.call_count == 1
+        mock_sleep.assert_not_called()
+
+    @patch("asyncio.sleep")
+    async def test_retry_with_backoff_bad_request_not_retried(self, mock_sleep):
+        """400-series request errors are permanent"""
+        import httpx
+        import openai
+
+        request = httpx.Request("POST", "https://api.openai.com/v1")
+        response = httpx.Response(400, request=request)
+        mock_func = AsyncMock(
+            side_effect=openai.BadRequestError(
+                message="bad request", response=response, body=None
+            )
+        )
+
+        with pytest.raises(openai.BadRequestError):
+            await self.service._retry_with_backoff(mock_func)
+
+        assert mock_func.call_count == 1

@@ -285,3 +285,15 @@ class TestOpenAIClient:
         """Test input validation with whitespace-only string"""
         result = await self.client.validate_input("   \n\t  ")
         assert result  # This should be valid as it's a non-empty string
+
+
+class TestOpenAIClientTimeouts:
+    """The SDK client must be built with an explicit timeout and bounded retries."""
+
+    def test_timeout_and_max_retries_configured(self):
+        with patch("app.openai_service.client.settings") as mock_settings:
+            mock_settings.OPENAI_API_KEY = "test-api-key"
+            client = OpenAIClient()
+
+        assert client.client.timeout == 60.0
+        assert client.client.max_retries == 2
