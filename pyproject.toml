@@ -24,8 +24,6 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 
-[tool.setuptools.packages.find]
-include = ["app*", "config*"]
 requires-python = ">=3.11"
 dependencies = [
     "fastapi==0.135.0",
@@ -36,12 +34,18 @@ dependencies = [
     "python-multipart==0.0.31",
     "python-jose[cryptography]==3.5.0",
     "passlib[bcrypt]==1.7.4",
+    "bcrypt==4.0.1",
     "python-dotenv==1.2.2",
     "openai==1.101.0",
     "httpx==0.28.1",
     "redis==6.4.0",
     "prometheus-client==0.22.1",
     "python-telegram-bot==22.3",
+    "aiohttp==3.14.5",
+    "aiofiles==25.1.0",
+    "psutil==7.2.2",
+    "Jinja2==3.1.6",
+    "email-validator==2.4.0",
 ]
 
 [project.optional-dependencies]
@@ -51,10 +55,11 @@ dev = [
     "pytest-cov==6.2.1",
     "pytest-mock==3.14.1",
     "black==26.3.1",
-    "ruff>=0.9.0",
+    "ruff==0.17.6",
     "mypy==1.17.1",
     "pre-commit==4.3.0",
-    "pip-audit>=2.7.0",
+    "pip-audit==2.10.1",
+    "bandit==1.9.4",
 ]
 docs = [
     "sphinx==7.2.6",
@@ -67,6 +72,9 @@ Homepage = "https://github.com/whatsapp-digest/bot"
 Documentation = "https://whatsapp-digest.readthedocs.io/"
 Repository = "https://github.com/whatsapp-digest/bot"
 "Bug Tracker" = "https://github.com/whatsapp-digest/bot/issues"
+
+[tool.setuptools.packages.find]
+include = ["app*", "config*"]
 
 # Black configuration
 [tool.black]
@@ -134,16 +142,11 @@ module = [
     "passlib.*",
     "jose.*",
     "sqlalchemy.*",
-    "alembic.*",
-    "psycopg2.*",
     "telegram.*",
-    "whatsapp_bridge.*",
-    "tests.*",
     "fastapi.*",
     "pydantic.*",
     "httpx.*",
     "starlette.*",
-    "uvicorn.*",
     "aiohttp.*",
     "psutil.*",
     "dotenv.*",
@@ -162,6 +165,7 @@ module = [
     "app.api.user_routes",
     "app.api.admin_routes",
 ]
+# These codes only ever fire on Column[T] vs T artifacts, not real defects.
 disable_error_code = ["arg-type", "assignment", "index", "call-overload", "misc", "attr-defined"]
 
 # Pytest configuration
@@ -247,15 +251,14 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S", "E501", "F401", "F811"]
+# env must be pinned and pytestmark set before the app modules are imported
+"tests/integration/*" = ["E402"]
 "__init__.py" = ["F401"]
 "config/*" = ["E501"]
 "alembic/*" = ["E501", "F401", "W291"]
 "app/whatsapp/service.py" = ["S603", "S607"]
 "app/auth/admin_auth.py" = ["S105"]
-"db_utils.py" = ["S603", "S605", "S607"]
-"debug_db.py" = ["B018"]
 "scripts/*" = ["S603"]
-"setup_database.py" = ["S603"]
 "start_local.py" = ["S603", "S607", "S110", "B007", "SIM103"]
 "test_whatsapp_poc.py" = ["S106", "W293", "F401", "F841"]
 

@@ -214,3 +214,7 @@ test_whatsapp_poc.py
 
 # uv lockfile
 uv.lock
+
+# Reference dumps / agent tooling
+bunny-api-docs.json
+.claude/
