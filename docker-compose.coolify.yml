@@ -23,10 +23,15 @@ services:
 
       # Core application settings
       - PYTHON_BACKEND_URL=http://127.0.0.1:9876
-      - BRIDGE_WEBHOOK_SECRET=${BRIDGE_WEBHOOK_SECRET:-}
+      # Required outside DEBUG: the app refuses to start without it.
+      - BRIDGE_WEBHOOK_SECRET=${BRIDGE_WEBHOOK_SECRET}
       - DEBUG=false
       - LOG_LEVEL=INFO
       - WHATSAPP_SESSION_PATH=/app/whatsapp_sessions
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:9876}
+      - ADMIN_USER_ID=${ADMIN_USER_ID:-1}
+      - REDIS_ENABLED=${REDIS_ENABLED:-true}
+      - TELEGRAM_SSL_VERIFY=${TELEGRAM_SSL_VERIFY:-true}
       # start.sh triggers /restore-all once the API is reachable
       - RESTORE_ON_START=0
 
