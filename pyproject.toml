@@ -253,14 +253,13 @@ ignore = [
 "tests/*" = ["S", "E501", "F401", "F811"]
 # env must be pinned and pytestmark set before the app modules are imported
 "tests/integration/*" = ["E402"]
+"tests/e2e/*" = ["E402"]
 "__init__.py" = ["F401"]
 "config/*" = ["E501"]
 "alembic/*" = ["E501", "F401", "W291"]
-"app/whatsapp/service.py" = ["S603", "S607"]
 "app/auth/admin_auth.py" = ["S105"]
 "scripts/*" = ["S603"]
 "start_local.py" = ["S603", "S607", "S110", "B007", "SIM103"]
-"test_whatsapp_poc.py" = ["S106", "W293", "F401", "F841"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["app", "config", "tests"]

@@ -36,7 +36,6 @@ services:
       - RESTORE_ON_START=0
 
       # Performance optimization
-      - MAX_WORKERS=8
       - DB_POOL_SIZE=15
       - DB_MAX_OVERFLOW=25
 

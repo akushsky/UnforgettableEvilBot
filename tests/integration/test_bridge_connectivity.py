@@ -82,16 +82,16 @@ class TestBridgeConnectivity:
         data = response.json()
         assert "active_users" in data
 
-        # Should return users with WhatsApp connected (both active and inactive)
+        # The roster is every active user: the bridge decides what to restore
+        # from its own sessions, so whatsapp_connected no longer filters it.
         active_users = data["active_users"]
-        # The repository might only return active users, so check for at least 1
         assert len(active_users) >= 1
 
         # Check that we have the expected users
         usernames = [user["username"] for user in active_users]
         assert "active_user" in usernames
-        # Note: inactive_user might not be returned depending on repository logic
-        assert "no_whatsapp_user" not in usernames  # Should be filtered out
+        assert "no_whatsapp_user" in usernames
+        assert "inactive_user" not in usernames
 
         # Verify user data structure
         for user in active_users:
@@ -99,7 +99,7 @@ class TestBridgeConnectivity:
             assert "username" in user
             assert "whatsapp_connected" in user
             assert "is_active" in user
-            assert user["whatsapp_connected"] is True
+            assert user["is_active"] is True
 
     def test_active_users_endpoint_empty_database(self, client):
         """Test active users endpoint with empty database"""
@@ -278,12 +278,11 @@ class TestBridgeConnectivity:
         data = response.json()
         active_users = data["active_users"]
 
-        # Should only include users with WhatsApp connected
+        # Every active user is listed, connected or not; suspended ones are not
         usernames = [user["username"] for user in active_users]
         assert "connected_active" in usernames
-        # Note: The repository might only return active users, so we can't guarantee inactive users
-        # assert "connected_inactive" in usernames
-        assert "disconnected_active" not in usernames
+        assert "disconnected_active" in usernames
+        assert "connected_inactive" not in usernames
 
         # Verify user states are preserved
         for user in active_users:

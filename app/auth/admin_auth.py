@@ -23,9 +23,14 @@ _revoked_sessions: set[str] = set()
 
 
 def _session_signature(session_id: str, expires_at: str) -> str:
+    secret = settings.SECRET_KEY
+    if not secret:
+        # Startup validation rejects a missing or short SECRET_KEY; refuse to
+        # sign with an empty key rather than mint forgeable cookies.
+        raise RuntimeError("SECRET_KEY is not configured - admin sessions unavailable")
     payload = f"{session_id}.{expires_at}"
     return hmac.new(
-        settings.SECRET_KEY.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256
+        secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256
     ).hexdigest()
 
 
@@ -38,7 +43,10 @@ def _parse_session_cookie(value: str | None) -> str | None:
         expires_ts = int(expires_at)
     except (ValueError, AttributeError):
         return None
-    expected = _session_signature(session_id, expires_at)
+    try:
+        expected = _session_signature(session_id, expires_at)
+    except RuntimeError:
+        return None  # fail closed: no secret, no session
     if not hmac.compare_digest(signature, expected):
         return None
     if expires_ts <= int(time.time()):

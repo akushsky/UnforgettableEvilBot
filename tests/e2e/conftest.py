@@ -6,10 +6,28 @@ External services (OpenAI, Telegram, WhatsApp) are mocked.
 """
 
 import asyncio
+import os
+import tempfile
 import uuid
 from collections.abc import Generator
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, Mock, patch
+
+# Imported before tests/conftest.py::pytest_configure can set env defaults, and
+# config.settings loads the nearest .env at import time — a developer file may
+# point at a real database that these fixtures would wipe after every test.
+# Pin the environment here: Postgres only when the caller opts in explicitly
+# with TEST_DATABASE_URL (CI sets it), otherwise a throwaway SQLite file.
+_TEST_DB_PATH = os.path.join(tempfile.mkdtemp(prefix="ueb-e2e-"), "test.db")
+os.environ["DATABASE_URL"] = (
+    os.environ.get("TEST_DATABASE_URL") or f"sqlite:///{_TEST_DB_PATH}"
+)
+os.environ.setdefault("TEST_ENV_FILE", ".env.test")
+os.environ.setdefault("BRIDGE_WEBHOOK_SECRET", "test-bridge-secret")
+os.environ.setdefault("OPENAI_API_KEY", "test-key")
+os.environ.setdefault("ADMIN_PASSWORD", "test-password")
+os.environ.setdefault("TELEGRAM_BOT_TOKEN", "test-bot-token")
+os.environ.setdefault("SECRET_KEY", "test-secret-key-for-tests-0123456789ab")
 
 import pytest
 from fastapi.testclient import TestClient

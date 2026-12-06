@@ -311,6 +311,10 @@ class DigestScheduler:
                 )
                 for message in rows:
                     chat = message.chat
+                    # Nothing to analyse: analyze_and_save_message returns early
+                    # without touching the row, so retrying it would spin forever.
+                    if not (message.content or "").strip():
+                        continue
                     pending.append(
                         (
                             WhatsAppMessageWebhook(
@@ -326,7 +330,12 @@ class DigestScheduler:
                                     if message.timestamp
                                     else datetime.now(UTC).isoformat()
                                 ),
-                                importance=message.importance_score or 0,
+                                # The webhook schema bounds importance to 1..5;
+                                # a legacy row outside that range must not fail
+                                # the whole batch with a ValidationError.
+                                importance=max(
+                                    1, min(5, int(message.importance_score or 1))
+                                ),
                                 hasMedia=bool(message.has_media),
                             ),
                             message.chat_id,

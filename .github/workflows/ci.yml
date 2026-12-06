@@ -135,6 +135,7 @@ jobs:
         env:
           PYTHONPATH: .
           DATABASE_URL: "postgresql://test:test@localhost:5432/whatsapp_digest_test"
+          TEST_DATABASE_URL: "postgresql://test:test@localhost:5432/whatsapp_digest_test"
           REDIS_URL: "redis://localhost:6379/0"
           OPENAI_API_KEY: "test-key"
           ADMIN_PASSWORD: "test-admin-password"

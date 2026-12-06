@@ -196,16 +196,14 @@ The system is configured with optimized limits:
 
 ### **For High Traffic**
 ```bash
-# Increase worker processes
-MAX_WORKERS=15
+# Increase the database pool
 DB_POOL_SIZE=25
 DB_MAX_OVERFLOW=40
 ```
 
 ### **For Low Traffic**
 ```bash
-# Reduce resource usage
-MAX_WORKERS=4
+# Reduce the database pool
 DB_POOL_SIZE=8
 DB_MAX_OVERFLOW=15
 ```

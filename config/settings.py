@@ -75,8 +75,6 @@ class Settings:
         self.REDIS_ENABLED = os.getenv("REDIS_ENABLED", "true").lower() == "true"
 
         # Performance settings
-        self.MAX_WORKERS = int(os.getenv("MAX_WORKERS", "10"))
-        self.MAX_PROCESS_WORKERS = int(os.getenv("MAX_PROCESS_WORKERS", "4"))
         self.DB_POOL_SIZE = int(os.getenv("DB_POOL_SIZE", "20"))
         self.DB_MAX_OVERFLOW = int(os.getenv("DB_MAX_OVERFLOW", "30"))
 
@@ -102,11 +100,6 @@ class Settings:
         # WhatsApp Business API settings
         self.WHATSAPP_ACCESS_TOKEN = os.getenv("WHATSAPP_ACCESS_TOKEN")
         self.WHATSAPP_PHONE_NUMBER_ID = os.getenv("WHATSAPP_PHONE_NUMBER_ID")
-
-        # Async processor settings
-        self.SKIP_ASYNC_PROCESSOR = (
-            os.getenv("SKIP_ASYNC_PROCESSOR", "false").lower() == "true"
-        )
 
         # Testing settings
         self.TESTING = os.getenv("TEST_ENV_FILE") is not None

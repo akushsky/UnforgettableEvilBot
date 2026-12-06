@@ -5,16 +5,21 @@ import tempfile
 # This conftest is imported before tests/conftest.py::pytest_configure gets a
 # chance to set env defaults, and config.settings reads the nearest .env (which
 # may be a developer file pointing at real Postgres) at import time. Pin the
-# test environment here, before any app module is imported.
+# test environment here, before any app module is imported. The fixtures wipe
+# every table after each test, so a real database must never be picked up by
+# accident: Postgres is used only when the caller opts in with TEST_DATABASE_URL
+# (CI sets it); otherwise a throwaway SQLite file is used.
 _TEST_DB_PATH = os.path.join(tempfile.mkdtemp(prefix="ueb-itest-"), "test.db")
-os.environ["DATABASE_URL"] = f"sqlite:///{_TEST_DB_PATH}"
+os.environ["DATABASE_URL"] = (
+    os.environ.get("TEST_DATABASE_URL") or f"sqlite:///{_TEST_DB_PATH}"
+)
 # TESTING=True so /health and /metrics skip live external-service probes.
 os.environ.setdefault("TEST_ENV_FILE", ".env.test")
 os.environ.setdefault("BRIDGE_WEBHOOK_SECRET", "test-bridge-secret")
 os.environ.setdefault("OPENAI_API_KEY", "test-key")
 os.environ.setdefault("ADMIN_PASSWORD", "test-password")
 os.environ.setdefault("TELEGRAM_BOT_TOKEN", "test-bot-token")
-os.environ.setdefault("SECRET_KEY", "test-secret-key")
+os.environ.setdefault("SECRET_KEY", "test-secret-key-for-tests-0123456789ab")
 
 import uuid
 from collections.abc import AsyncGenerator, Generator
@@ -150,7 +155,6 @@ def admin_user(db_session) -> User:
         email=f"admin_{unique_id}@example.com",
         hashed_password="hashed_password_123",
         digest_interval_hours=4,
-        whatsapp_auto_reconnect=True,
         is_active=True,
         whatsapp_connected=True,
         telegram_channel_id=f"admin_channel_{unique_id}",
@@ -172,7 +176,6 @@ def sample_user(db_session) -> User:
         email=f"test_{unique_id}@example.com",
         hashed_password="hashed_password_123",
         digest_interval_hours=4,
-        whatsapp_auto_reconnect=True,
         is_active=True,
         whatsapp_connected=True,
         telegram_channel_id=f"test_channel_{unique_id}",

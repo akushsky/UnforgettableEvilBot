@@ -1,7 +1,9 @@
+import os
 import uuid
 from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 pytestmark = pytest.mark.integration
@@ -308,118 +310,82 @@ class TestTelegramServiceIntegration:
 class TestWhatsAppServiceIntegration:
     """Integration tests for WhatsApp service with real database operations."""
 
-    @pytest.fixture
-    def whatsapp_service(self):
-        """Create WhatsApp service instance."""
-        return WhatsAppService(session_path="/tmp/test_session")
+    @staticmethod
+    def _service_with_handler(handler) -> WhatsAppService:
+        """A WhatsAppService whose HTTP client is backed by a fake bridge."""
+        service = WhatsAppService(bridge_url="http://bridge.test")
+        service._client = httpx.AsyncClient(
+            base_url="http://bridge.test",
+            transport=httpx.MockTransport(handler),
+        )
+        return service
 
     @pytest.mark.asyncio
-    async def test_get_chats_integration(
-        self, whatsapp_service, db_session, sample_user
-    ):
-        """Test getting WhatsApp chats with database integration."""
-        # Mock WhatsApp API response
-        mock_chats_response = {
-            "chats": [
-                {"id": "test_chat_1", "name": "Test Chat 1", "type": "group"},
-                {"id": "test_chat_2", "name": "Test Chat 2", "type": "private"},
-            ]
-        }
+    async def test_get_chats_integration(self, db_session, sample_user):
+        """Chats arrive as a structured result and carry the bridge secret."""
+        seen: dict[str, str | None] = {}
 
-        with patch.object(whatsapp_service, "http_client") as mock_client:
-
-            class Resp:
-                def __init__(self, data):
-                    self._data = data
-                    self.status_code = 200
-
-                def json(self):
-                    return self._data
-
-            async def _get(*args, **kwargs):
-                return Resp(mock_chats_response)
-
-            mock_client.get.side_effect = _get
-
-            # Get chats
-            chats = await whatsapp_service.get_chats(sample_user.id)
-            assert isinstance(chats, list)
-            assert len(chats) >= 2
-            ids = [c.get("id") for c in chats]
-            assert "test_chat_1" in ids and "test_chat_2" in ids
-
-    @pytest.mark.asyncio
-    async def test_get_messages_integration(
-        self, whatsapp_service, db_session, sample_chat
-    ):
-        """Test getting WhatsApp messages with database integration."""
-        # Mock WhatsApp API response
-        now = datetime.now(UTC)
-        mock_messages_response = {
-            "messages": [
-                {
-                    "id": "msg_1",
-                    "from": "sender_1",
-                    "text": {"body": "Test message 1"},
-                    "timestamp": now.isoformat(),
-                    "fromMe": False,
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen["path"] = request.url.path
+            seen["secret"] = request.headers.get("X-Bridge-Secret")
+            return httpx.Response(
+                200,
+                json={
+                    "chats": [
+                        {"id": "test_chat_1", "name": "Test Chat 1", "isGroup": True},
+                        {"id": "test_chat_2", "name": "Test Chat 2", "isGroup": False},
+                    ]
                 },
-                {
-                    "id": "msg_2",
-                    "from": "sender_2",
-                    "text": {"body": "Test message 2"},
-                    "timestamp": now.isoformat(),
-                    "fromMe": False,
-                },
-            ]
-        }
-
-        with patch.object(whatsapp_service, "http_client") as mock_client:
-
-            class Resp:
-                def __init__(self, data):
-                    self._data = data
-                    self.status_code = 200
-
-                def json(self):
-                    return self._data
-
-            async def _get(*args, **kwargs):
-                return Resp(mock_messages_response)
-
-            mock_client.get.side_effect = _get
-
-            # Get messages for a chat
-            since = datetime.now(UTC) - timedelta(days=1)
-            messages = await whatsapp_service.get_new_messages(
-                sample_chat.user_id, [sample_chat.chat_id], since
             )
-            assert isinstance(messages, list)
-            assert len(messages) >= 2
-            ids = [m.get("id") for m in messages]
-            assert "msg_1" in ids and "msg_2" in ids
+
+        service = self._service_with_handler(handler)
+        try:
+            result = await service.get_chats(sample_user.id)
+        finally:
+            await service.aclose()
+
+        assert result["ok"] is True
+        assert result["error"] is None
+        ids = [chat.get("id") for chat in result["chats"]]
+        assert "test_chat_1" in ids and "test_chat_2" in ids
+        assert seen["path"] == f"/chats/{sample_user.id}"
+        assert seen["secret"] == os.environ["BRIDGE_WEBHOOK_SECRET"]
 
     @pytest.mark.asyncio
-    async def test_whatsapp_connection_integration(
-        self, whatsapp_service, db_session, sample_user
-    ):
-        """Test WhatsApp connection status with database integration."""
-        # Mock connection status
-        with patch("app.whatsapp.service.subprocess.Popen") as mock_popen:
-            mock_process = MagicMock()
-            mock_process.poll.return_value = None  # Process is running
-            mock_popen.return_value = mock_process
+    async def test_get_chats_reports_bridge_error(self, db_session, sample_user):
+        """A bridge failure is distinguishable from an empty chat list."""
 
-            # Check connection status
-            status = await whatsapp_service.get_client_status(sample_user.id)
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(400, json={"error": "Client not found"})
 
-            # Expect a dict with connection status when mocked
-            assert isinstance(status, dict)
+        service = self._service_with_handler(handler)
+        try:
+            result = await service.get_chats(sample_user.id)
+        finally:
+            await service.aclose()
 
-            # Verify status was updated in database
-            user_repo = repository_factory.get_user_repository()
-            updated_user = user_repo.get_by_id(db_session, sample_user.id)
-            assert updated_user.whatsapp_connected
+        assert result["ok"] is False
+        assert result["error"] == "Client not found"
+        assert result["status_code"] == 400
+        assert "chats" not in result
+
+    @pytest.mark.asyncio
+    async def test_whatsapp_connection_integration(self, db_session, sample_user):
+        """Client status comes from the bridge, not from a spawned process."""
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == f"/status/{sample_user.id}"
+            return httpx.Response(200, json={"connected": True, "state": "open"})
+
+        service = self._service_with_handler(handler)
+        try:
+            status = await service.get_client_status(sample_user.id)
+        finally:
+            await service.aclose()
+
+        assert status["ok"] is True
+        assert status["connected"] is True
+        assert status["state"] == "open"
 
 
 class TestServiceWorkflowIntegration:
