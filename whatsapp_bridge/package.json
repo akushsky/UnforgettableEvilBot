@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node bridge.js",
     "dev": "node --watch bridge.js",
-    "test": "node --test test/"
+    "test": "node --test test/unit/*.test.js test/contract/*.test.js"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "7.1.0",
