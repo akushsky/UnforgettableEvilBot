@@ -100,10 +100,24 @@ class TestUserRepository:
         )
 
         # Act
-        result = self.repository.get_all(self.mock_db)
+        result = self.repository.get_all(self.mock_db, skip=0, limit=100)
 
         # Assert
         assert result == mock_users
+
+    def test_iter_all_walks_every_page(self):
+        """iter_all pages through the whole table with no silent cap"""
+        first_page = [Mock(spec=User)] * 3
+        second_page = [Mock(spec=User)]
+        self.mock_db.query.return_value.offset.return_value.limit.return_value.all.side_effect = [
+            first_page,
+            second_page,
+            [],
+        ]
+
+        result = list(self.repository.iter_all(self.mock_db, batch_size=3))
+
+        assert result == first_page + second_page
 
     def test_get_active_users_with_telegram(self):
         """Test get_active_users_with_telegram method"""

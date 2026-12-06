@@ -97,28 +97,38 @@ class TestSecurityValidators:
         result = SecurityValidators.sanitize_input("")  # Empty string instead of None
         assert result == ""
 
-    def test_sanitize_input_dangerous_chars(self):
-        """Test sanitization of dangerous characters"""
+    def test_sanitize_input_preserves_markup_characters(self):
+        """Markup characters are kept — output escaping is Jinja's job"""
         dangerous_input = '<script>alert("xss")</script>'
         result = SecurityValidators.sanitize_input(dangerous_input)
-        assert result == "alert(xss)/"
+        assert result == dangerous_input
 
-    def test_sanitize_input_dangerous_chars_individual(self):
-        """Test sanitization of individual dangerous characters"""
-        # Test each dangerous character
-        assert SecurityValidators.sanitize_input("test<script>") == "test"
+    def test_sanitize_input_no_longer_mangles_words(self):
+        """Substrings like 'script' must not be cut out of real words"""
+        assert SecurityValidators.sanitize_input("description") == "description"
+        assert SecurityValidators.sanitize_input("testjavascript") == "testjavascript"
+        assert SecurityValidators.sanitize_input('test"quote') == 'test"quote'
+        assert SecurityValidators.sanitize_input("test'quote") == "test'quote"
+        assert SecurityValidators.sanitize_input("test&amp") == "test&amp"
+
+    def test_sanitize_input_removes_control_characters(self):
+        """Control characters are stripped; normal whitespace survives"""
+        assert SecurityValidators.sanitize_input("test\x00text\x07!") == "testtext!"
         assert (
-            SecurityValidators.sanitize_input("test>script") == "test"
-        )  # Removes both > and script
-        assert SecurityValidators.sanitize_input('test"quote') == "testquote"
-        assert SecurityValidators.sanitize_input("test'quote") == "testquote"
-        assert SecurityValidators.sanitize_input("test&amp") == "testamp"
-        assert (
-            SecurityValidators.sanitize_input("testjavascript") == "testjava"
-        )  # Removes javascript
-        assert (
-            SecurityValidators.sanitize_input("testscript") == "test"
-        )  # Removes script
+            SecurityValidators.sanitize_input("line\nbreak\ttab") == "line\nbreak\ttab"
+        )
+
+    def test_sanitize_message_text_preserves_content(self):
+        """Message bodies keep markup and quotes, only bounds apply"""
+        text = "<b>\"Hi\" & 'bye'</b>"
+        assert SecurityValidators.sanitize_message_text(text) == text
+
+    def test_sanitize_message_text_caps_length(self):
+        result = SecurityValidators.sanitize_message_text("a" * 5000, max_length=100)
+        assert result == "a" * 100
+
+    def test_sanitize_message_text_removes_control_characters(self):
+        assert SecurityValidators.sanitize_message_text("a\x01b\x1fc") == "abc"
 
     def test_sanitize_input_max_length(self):
         """Test input sanitization with max length"""
@@ -205,22 +215,22 @@ class TestSecureMessageInput:
         assert message.chat_name is None
 
     def test_message_input_sanitizes_content(self):
-        """Test that content is sanitized"""
+        """Test that content is kept verbatim apart from bounds"""
         message_data = {
             "content": '<script>alert("xss")</script>',
             "chat_name": "Test Chat",
         }
         message = SecureMessageInput(**message_data)
-        assert message.content == "alert(xss)/"
+        assert message.content == '<script>alert("xss")</script>'
 
     def test_message_input_sanitizes_chat_name(self):
-        """Test that chat name is sanitized"""
+        """Test that chat name is kept verbatim apart from bounds"""
         message_data = {
             "content": "Valid content",
             "chat_name": '<script>alert("xss")</script>',
         }
         message = SecureMessageInput(**message_data)
-        assert message.chat_name == "alert(xss)/"
+        assert message.chat_name == '<script>alert("xss")</script>'
 
     def test_message_input_content_max_length(self):
         """Test content max length enforcement"""
