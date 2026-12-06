@@ -1,7 +1,10 @@
 import asyncio
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.core.data_cleanup import cleanup_service
@@ -9,7 +12,8 @@ from app.core.digest_delivery import DigestSendResult
 from app.core.repository_factory import repository_factory
 from app.core.user_utils import get_user_settings
 from app.database.connection import get_db_session
-from app.models.database import User
+from app.models.database import MonitoredChat, User, WhatsAppMessage
+from app.models.schemas import WhatsAppMessageWebhook
 from app.openai_service.service import DigestCreationError, OpenAIService
 from app.telegram.service import TelegramService
 from app.whatsapp.official_service import WhatsAppOfficialService
@@ -21,6 +25,30 @@ logger = get_logger(__name__)
 
 # Matches the UserSettings.min_importance_level column default.
 DEFAULT_MIN_IMPORTANCE_LEVEL = 3
+
+# Bounded retry of messages whose AI analysis never landed: each 5-minute
+# cycle re-queues at most this many rows, and a row is abandoned once its
+# processing_attempts counter (bumped by analyze_and_save_message on failure)
+# reaches the cap.
+UNANALYZED_RETRY_BATCH_SIZE = 20
+UNANALYZED_RETRY_MAX_ATTEMPTS = 3
+
+
+@dataclass
+class _DigestRecipient:
+    """Detached snapshot of the User fields the digest pipeline needs.
+
+    The per-user work happens after the listing session is closed, so ORM
+    objects cannot be passed around: touching a lazy relationship on a
+    detached User would raise. digest_preference is a SimpleNamespace with a
+    .name attribute so `user.digest_preference.name` resolves the same way
+    for snapshots and ORM users.
+    """
+
+    id: int
+    username: str
+    telegram_channel_id: str | None
+    digest_preference: SimpleNamespace | None
 
 
 class DigestScheduler:
@@ -197,20 +225,48 @@ class DigestScheduler:
     async def process_all_users(self):
         """Processing all users"""
         try:
+            await self._retry_unanalyzed_messages()
+
             with get_db_session() as db:
                 users = repository_factory.get_user_repository().get_active_users_with_preferences(
                     db
                 )
 
+                recipients = []
                 for user in users:
                     try:
                         if await self.should_create_digest(user, db):
-                            await self.create_and_send_digest(user, db)
+                            recipients.append(
+                                _DigestRecipient(
+                                    id=user.id,
+                                    username=user.username,
+                                    telegram_channel_id=user.telegram_channel_id,
+                                    digest_preference=(
+                                        SimpleNamespace(
+                                            name=user.digest_preference.name
+                                        )
+                                        if user.digest_preference
+                                        else None
+                                    ),
+                                )
+                            )
                     except Exception as e:
                         db.rollback()
                         self.last_error = str(e)
                         self.last_error_time = datetime.now(UTC)
-                        logger.error(f"Error processing user {user.username}: {e}")
+                        logger.error(f"Error checking user {user.username}: {e}")
+
+            # The listing session is closed before any AI or delivery work:
+            # each digest opens its own short-lived sessions so a slow OpenAI
+            # response (including the rate-limit sleep) never pins a pool
+            # connection "idle in transaction" for the whole fan-out.
+            for recipient in recipients:
+                try:
+                    await self.create_and_send_digest(recipient)
+                except Exception as e:
+                    self.last_error = str(e)
+                    self.last_error_time = datetime.now(UTC)
+                    logger.error(f"Error processing user {recipient.username}: {e}")
 
             self.last_digest_run = datetime.now(UTC)
 
@@ -218,6 +274,79 @@ class DigestScheduler:
             self.last_error = str(e)
             self.last_error_time = datetime.now(UTC)
             logger.error(f"Error in process_all_users: {e}", exc_info=True)
+
+    async def _retry_unanalyzed_messages(self):
+        """Best-effort re-queue of messages whose AI analysis never landed.
+
+        analyze_and_save_message swallows its errors, so a transient OpenAI
+        outage leaves rows stuck at ai_analyzed=False forever and they never
+        reach a digest. Each 5-minute cycle re-queues a bounded batch;
+        processing_attempts (incremented by analyze_and_save_message on
+        failure) gives up on permanently failing rows. Never raises.
+        """
+        from app.api.whatsapp_webhooks import analyze_and_save_message
+
+        try:
+            pending: list[tuple[WhatsAppMessageWebhook, int, str]] = []
+            with get_db_session() as db:
+                rows = (
+                    db.query(WhatsAppMessage)
+                    .join(
+                        MonitoredChat,
+                        WhatsAppMessage.chat_id == MonitoredChat.id,
+                    )
+                    .filter(
+                        or_(
+                            WhatsAppMessage.ai_analyzed.is_(False),
+                            WhatsAppMessage.ai_analyzed.is_(None),
+                        ),
+                        or_(
+                            WhatsAppMessage.processing_attempts
+                            < UNANALYZED_RETRY_MAX_ATTEMPTS,
+                            WhatsAppMessage.processing_attempts.is_(None),
+                        ),
+                    )
+                    .limit(UNANALYZED_RETRY_BATCH_SIZE)
+                    .all()
+                )
+                for message in rows:
+                    chat = message.chat
+                    pending.append(
+                        (
+                            WhatsAppMessageWebhook(
+                                userId=str(chat.user_id),
+                                messageId=message.message_id,
+                                chatId=chat.chat_id,
+                                chatName=chat.chat_name,
+                                chatType=chat.chat_type or "unknown",
+                                sender=message.sender or None,
+                                content=message.content,
+                                timestamp=(
+                                    message.timestamp.isoformat()
+                                    if message.timestamp
+                                    else datetime.now(UTC).isoformat()
+                                ),
+                                importance=message.importance_score or 0,
+                                hasMedia=bool(message.has_media),
+                            ),
+                            message.chat_id,
+                            str(chat.user_id),
+                        )
+                    )
+
+            if not pending:
+                return
+
+            logger.info(f"Retrying AI analysis for {len(pending)} unanalyzed messages")
+            for webhook, chat_db_id, user_id in pending:
+                try:
+                    await analyze_and_save_message(webhook, chat_db_id, user_id)
+                except Exception as e:
+                    logger.warning(
+                        f"Retry analysis failed for message {webhook.messageId}: {e}"
+                    )
+        except Exception as e:
+            logger.error(f"Error in unanalyzed-message retry driver: {e}")
 
     async def should_create_digest(self, user: User, db: Session) -> bool:
         """Check whether a digest should be created for the user"""
@@ -238,8 +367,15 @@ class DigestScheduler:
             )
             return DEFAULT_MIN_IMPORTANCE_LEVEL
 
-    async def create_and_send_digest(self, user: User, db: Session) -> DigestSendResult:
+    async def create_and_send_digest(
+        self, user: "User | _DigestRecipient", db: Session | None = None
+    ) -> DigestSendResult:
         """Create and send a digest for the user.
+
+        `db` is accepted for backward compatibility with the admin trigger
+        route but is intentionally unused: each phase opens its own
+        short-lived session so no pool connection is held across the OpenAI
+        call or the delivery fan-out.
 
         Returns a DigestSendResult so callers never assume delivery succeeded
         when the method returned without raising.
@@ -247,41 +383,42 @@ class DigestScheduler:
         try:
             logger.info(f"Creating digest for user {user.username}")
 
-            monitored_chats = repository_factory.get_monitored_chat_repository().get_active_chats_for_user(
-                db, user.id
-            )
-
-            if not monitored_chats:
-                logger.info(f"No monitored chats for user {user.username}")
-                return DigestSendResult.skipped("Нет отслеживаемых чатов")
-
-            min_importance_level = self._get_min_importance_level(user, db)
-
-            chat_messages: dict[str, list[dict[str, Any]]] = {}
-            total_important_messages = 0
-            processed_message_ids = []
-
-            for chat in monitored_chats:
-                messages = repository_factory.get_whatsapp_message_repository().get_important_messages_for_digest(
-                    db, chat.id, min_importance_level
+            with get_db_session() as db:
+                monitored_chats = repository_factory.get_monitored_chat_repository().get_active_chats_for_user(
+                    db, user.id
                 )
 
-                if messages:
-                    display_name = (
-                        chat.custom_name if chat.custom_name else chat.chat_name
+                if not monitored_chats:
+                    logger.info(f"No monitored chats for user {user.username}")
+                    return DigestSendResult.skipped("Нет отслеживаемых чатов")
+
+                min_importance_level = self._get_min_importance_level(user, db)
+
+                chat_messages: dict[str, list[dict[str, Any]]] = {}
+                total_important_messages = 0
+                processed_message_ids = []
+
+                for chat in monitored_chats:
+                    messages = repository_factory.get_whatsapp_message_repository().get_important_messages_for_digest(
+                        db, chat.id, min_importance_level
                     )
-                    chat_messages[display_name] = []
-                    for msg in messages:
-                        msg_data = {
-                            "chat_name": display_name,
-                            "sender": msg.sender,
-                            "content": msg.content,
-                            "importance": msg.importance_score,
-                            "timestamp": msg.timestamp,
-                        }
-                        chat_messages[display_name].append(msg_data)
-                        total_important_messages += 1
-                        processed_message_ids.append(msg.id)
+
+                    if messages:
+                        display_name = (
+                            chat.custom_name if chat.custom_name else chat.chat_name
+                        )
+                        chat_messages[display_name] = []
+                        for msg in messages:
+                            msg_data = {
+                                "chat_name": display_name,
+                                "sender": msg.sender,
+                                "content": msg.content,
+                                "importance": msg.importance_score,
+                                "timestamp": msg.timestamp,
+                            }
+                            chat_messages[display_name].append(msg_data)
+                            total_important_messages += 1
+                            processed_message_ids.append(msg.id)
 
             if not chat_messages:
                 logger.info(f"No important messages for user {user.username}")
@@ -328,9 +465,10 @@ class DigestScheduler:
 
                 elif preference_name == "whatsapp":
                     try:
-                        phone_numbers = repository_factory.get_whatsapp_phone_repository().get_phone_numbers_for_user(
-                            db, user.id
-                        )
+                        with get_db_session() as db:
+                            phone_numbers = repository_factory.get_whatsapp_phone_repository().get_phone_numbers_for_user(
+                                db, user.id
+                            )
                         if phone_numbers:
                             result = await self.whatsapp_official_service.send_digest_to_multiple_phones(
                                 phone_numbers, digest_content, user.username
@@ -394,13 +532,16 @@ class DigestScheduler:
                 "whatsapp_error": whatsapp_error,
             }
 
-            if telegram_sent or whatsapp_sent:
-                repository_factory.get_whatsapp_message_repository().mark_as_processed(
-                    db, processed_message_ids
-                )
+            with get_db_session() as db:
+                if telegram_sent or whatsapp_sent:
+                    repository_factory.get_whatsapp_message_repository().mark_as_processed(
+                        db, processed_message_ids
+                    )
                 repository_factory.get_digest_log_repository().create(
                     db, digest_log_data
                 )
+
+            if telegram_sent or whatsapp_sent:
                 logger.info(
                     f"Digest created and sent for user {user.username}. "
                     f"Messages: {total_important_messages}, Chats: {len(chat_messages)}"
@@ -423,7 +564,6 @@ class DigestScheduler:
             # delivery. With it, the retry (including the phone numbers that
             # failed in a partial WhatsApp delivery) waits a full interval
             # instead of spamming both the AI and the recipients.
-            repository_factory.get_digest_log_repository().create(db, digest_log_data)
             await self._notify_admin_delivery_failure(
                 user,
                 telegram_error,
