@@ -10,7 +10,7 @@ import {
   CLOSE,
 } from './pairing.js';
 import {
-  isSkippable,
+  skipReason,
   shouldForwardUpsert,
   normalizeMessage,
   messageTimestampMs,
@@ -552,8 +552,12 @@ export class BridgeSession {
   async _onUpsert(m) {
     const now = Date.now();
     for (const msg of m.messages || []) {
-      if (isSkippable(msg)) {
-        this.metrics?.inc('bridge_messages_skipped_total', { user_id: this.userId, reason: 'protocol_or_own' });
+      const reason = skipReason(msg);
+      if (reason) {
+        this.metrics?.inc('bridge_messages_skipped_total', { user_id: this.userId, reason });
+        if (reason === 'undecryptable') {
+          this.logger.warn('message arrived without a decrypted payload');
+        }
         continue;
       }
       const ts = messageTimestampMs(msg);

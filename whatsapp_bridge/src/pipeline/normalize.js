@@ -65,8 +65,22 @@ export function isProtocolMessage(msg) {
   return Boolean(payload.protocolMessage || payload.reactionMessage || payload.pollUpdateMessage);
 }
 
+/**
+ * Why a message is not forwarded, or null when it is. A message that arrives
+ * without a decrypted payload ("undecryptable") means the Signal session for
+ * that chat is broken, so it must be countable separately from our own
+ * messages and protocol traffic.
+ */
+export function skipReason(msg) {
+  if (!msg?.key) return 'no_key';
+  if (msg.key.fromMe) return 'own';
+  if (!msg.message) return 'undecryptable';
+  if (isProtocolMessage(msg)) return 'protocol';
+  return null;
+}
+
 export function isSkippable(msg) {
-  return !msg?.key || msg.key.fromMe || !msg.message || isProtocolMessage(msg);
+  return skipReason(msg) !== null;
 }
 
 export function jidKind(jid) {

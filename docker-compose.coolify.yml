@@ -43,7 +43,9 @@ services:
       - CLEANUP_OLD_MESSAGES_DAYS=30
       - CLEANUP_OLD_SYSTEM_LOGS_DAYS=7
       # OpenAI settings (use Coolify env vars with safe defaults)
-      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
+      - OPENAI_MODEL=${OPENAI_MODEL:-gpt-6.2-sol}
+      - OPENAI_IMPORTANCE_MODEL=${OPENAI_IMPORTANCE_MODEL:-gpt-6-luna}
+      - OPENAI_TRANSLATE_MODEL=${OPENAI_TRANSLATE_MODEL:-gpt-6-luna}
       - OPENAI_MAX_TOKENS=${OPENAI_MAX_TOKENS:-1000}
       - OPENAI_TEMPERATURE=${OPENAI_TEMPERATURE:-0.3}
 

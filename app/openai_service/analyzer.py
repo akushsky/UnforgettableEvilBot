@@ -188,8 +188,9 @@ parentheses are escaped.
         prompt = self._build_importance_prompt(message, chat_context)
         response = await self.client.make_request(
             prompt,
+            model=settings.OPENAI_IMPORTANCE_MODEL,
             max_tokens=IMPORTANCE_MAX_TOKENS,
-            temperature=settings.OPENAI_TEMPERATURE,
+            reasoning_effort="none",
         )
 
         importance = self._parse_importance(response)
@@ -208,8 +209,9 @@ parentheses are escaped.
         prompt = self._build_digest_prompt(messages)
         digest = await self.client.make_request(
             prompt,
+            model=settings.OPENAI_MODEL,
             max_tokens=600,
-            temperature=0.7,
+            reasoning_effort="low",
             system_message=self._DIGEST_SYSTEM_PROMPT,
         )
 
@@ -228,8 +230,9 @@ parentheses are escaped.
         prompt = self._build_digest_by_chats_prompt(chat_messages)
         digest = await self.client.make_request(
             prompt,
+            model=settings.OPENAI_MODEL,
             max_tokens=settings.OPENAI_MAX_TOKENS,
-            temperature=0.7,
+            reasoning_effort="low",
             system_message=self._DIGEST_SYSTEM_PROMPT,
         )
 
@@ -247,8 +250,9 @@ parentheses are escaped.
         prompt = self._build_translation_prompt(text)
         translation = await self.client.make_request(
             prompt,
+            model=settings.OPENAI_TRANSLATE_MODEL,
             max_tokens=200,
-            temperature=settings.OPENAI_TEMPERATURE,
+            reasoning_effort="none",
             system_message=self._TRANSLATION_SYSTEM_PROMPT,
         )
 

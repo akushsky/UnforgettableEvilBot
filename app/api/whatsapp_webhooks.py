@@ -448,7 +448,10 @@ async def whatsapp_disconnected(
 
 
 async def analyze_and_save_message(
-    message: WhatsAppMessageWebhook, chat_db_id: int, user_id: str
+    message: WhatsAppMessageWebhook,
+    chat_db_id: int,
+    user_id: str,
+    notify_urgent: bool = True,
 ):
     """Background task: score the already-persisted message and update it."""
     from app.database.connection import get_db_session
@@ -517,7 +520,7 @@ async def analyze_and_save_message(
             f"Analyzed message {message.messageId} with importance {final_importance}"
         )
 
-        if final_importance >= 5:
+        if notify_urgent and final_importance >= 5:
             await send_urgent_notification(message, user_id)
 
     except Exception as e:

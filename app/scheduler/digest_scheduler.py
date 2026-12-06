@@ -349,7 +349,11 @@ class DigestScheduler:
             logger.info(f"Retrying AI analysis for {len(pending)} unanalyzed messages")
             for webhook, chat_db_id, user_id in pending:
                 try:
-                    await analyze_and_save_message(webhook, chat_db_id, user_id)
+                    # Replayed backlog must not fire urgent alerts for weeks-old
+                    # messages; the digest is where they surface.
+                    await analyze_and_save_message(
+                        webhook, chat_db_id, user_id, notify_urgent=False
+                    )
                 except Exception as e:
                     logger.warning(
                         f"Retry analysis failed for message {webhook.messageId}: {e}"

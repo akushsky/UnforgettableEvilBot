@@ -48,7 +48,14 @@ class Settings:
 
         # OpenAI
         self.OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
-        self.OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+        # Digest generation: the go-to model for everyday work.
+        self.OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-6.2-sol")
+        # Importance scoring and translation are small, repeatable tasks: the
+        # cheapest current model answers them without spending reasoning tokens.
+        self.OPENAI_IMPORTANCE_MODEL = os.getenv(
+            "OPENAI_IMPORTANCE_MODEL", "gpt-6-luna"
+        )
+        self.OPENAI_TRANSLATE_MODEL = os.getenv("OPENAI_TRANSLATE_MODEL", "gpt-6-luna")
         self.OPENAI_MAX_TOKENS = int(os.getenv("OPENAI_MAX_TOKENS", "1000"))
         self.OPENAI_TEMPERATURE = float(os.getenv("OPENAI_TEMPERATURE", "0.3"))
 

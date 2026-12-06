@@ -84,7 +84,7 @@ BRIDGE_WEBHOOK_SECRET=shared-secret-with-bridge
 ### Optional
 
 ```bash
-OPENAI_MODEL=gpt-4o-mini          # default model
+OPENAI_MODEL=gpt-6.2-sol           # digest model (gpt-5 family shuts down 2026-12-11)
 OPENAI_MAX_TOKENS=1000
 OPENAI_TEMPERATURE=0.3
 REDIS_URL=redis://localhost:6379/0
