@@ -27,7 +27,7 @@ class TestDataCleanupService:
         mock_chats = [mock_chat]
 
         mock_user_repo = Mock()
-        mock_user_repo.get_all.return_value = mock_users
+        mock_user_repo.iter_all.return_value = mock_users
         mock_factory.get_user_repository.return_value = mock_user_repo
 
         mock_chat_repo = Mock()
@@ -56,7 +56,7 @@ class TestDataCleanupService:
         """Test cleanup when no users exist"""
         # Arrange
         mock_user_repo = Mock()
-        mock_user_repo.get_all.return_value = []
+        mock_user_repo.iter_all.return_value = []
         mock_factory.get_user_repository.return_value = mock_user_repo
 
         # Act
@@ -78,7 +78,7 @@ class TestDataCleanupService:
         mock_users = [mock_user]
 
         mock_user_repo = Mock()
-        mock_user_repo.get_all.return_value = mock_users
+        mock_user_repo.iter_all.return_value = mock_users
         mock_factory.get_user_repository.return_value = mock_user_repo
 
         mock_chat_repo = Mock()
@@ -202,7 +202,7 @@ class TestDataCleanupService:
         mock_users = [mock_user]
 
         mock_user_repo = Mock()
-        mock_user_repo.get_all.return_value = mock_users
+        mock_user_repo.iter_all.return_value = mock_users
         mock_factory.get_user_repository.return_value = mock_user_repo
 
         mock_chat_repo = Mock()
@@ -277,7 +277,7 @@ class TestDataCleanupService:
         mock_users = [mock_user]
 
         mock_user_repo = Mock()
-        mock_user_repo.get_all.return_value = mock_users
+        mock_user_repo.iter_all.return_value = mock_users
         mock_factory.get_user_repository.return_value = mock_user_repo
 
         mock_chat_repo = Mock()

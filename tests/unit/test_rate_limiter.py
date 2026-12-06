@@ -245,3 +245,94 @@ class TestRateLimiterExemptions:
             await self._flood(request)
 
         assert exc_info.value.status_code == 429
+
+
+class TestAdminPathLimiting:
+    """Unauthenticated /admin/* is limited; logged-in sessions are exempt."""
+
+    def setup_method(self):
+        mock_app = Mock()
+        self.rate_limiter = RateLimiterMiddleware(mock_app)
+
+    @staticmethod
+    def _anon(is_authenticated: bool):
+        return patch(
+            "app.middleware.rate_limiter.is_admin_authenticated",
+            return_value=is_authenticated,
+        )
+
+    @pytest.mark.asyncio
+    async def test_unauthenticated_admin_path_is_limited(self):
+        """Sixty-one anonymous hits to /admin/* get a 429."""
+        request = _make_request(path="/admin/users")
+        mock_call_next = AsyncMock()
+
+        with self._anon(False):
+            for _ in range(60):
+                await self.rate_limiter.dispatch(request, mock_call_next)
+
+            with pytest.raises(HTTPException) as exc_info:
+                await self.rate_limiter.dispatch(request, mock_call_next)
+
+        assert exc_info.value.status_code == 429
+        assert exc_info.value.headers.get("Retry-After") is not None
+
+    @pytest.mark.asyncio
+    async def test_authenticated_admin_is_not_limited(self):
+        """A valid admin session cookie bypasses the middleware limit."""
+        request = _make_request(path="/admin/users")
+        mock_call_next = AsyncMock()
+
+        with self._anon(True):
+            for _ in range(200):
+                await self.rate_limiter.dispatch(request, mock_call_next)
+
+        assert mock_call_next.await_count == 200
+
+    @pytest.mark.asyncio
+    async def test_admin_login_path_is_limited_for_anonymous(self):
+        """/admin/login itself is protected for unauthenticated callers."""
+        request = _make_request(path="/admin/login")
+        mock_call_next = AsyncMock()
+
+        with self._anon(False):
+            for _ in range(60):
+                await self.rate_limiter.dispatch(request, mock_call_next)
+
+            with pytest.raises(HTTPException):
+                await self.rate_limiter.dispatch(request, mock_call_next)
+
+
+class TestBucketPruning:
+    """The bucket map must stay bounded."""
+
+    def setup_method(self):
+        mock_app = Mock()
+        self.rate_limiter = RateLimiterMiddleware(mock_app)
+
+    def test_stale_buckets_are_dropped(self):
+        """Peers idle past the window are removed entirely."""
+        import time
+
+        now = time.time()
+        self.rate_limiter.requests["old-peer"] = [now - 3600]
+        self.rate_limiter.requests["fresh-peer"] = [now]
+
+        self.rate_limiter._prune(now)
+
+        assert "old-peer" not in self.rate_limiter.requests
+        assert "fresh-peer" in self.rate_limiter.requests
+
+    def test_map_capped_at_max_tracked_peers(self):
+        """A spray of unique peers cannot grow the map without bound."""
+        import time
+
+        now = time.time()
+        from app.middleware.rate_limiter import MAX_TRACKED_PEERS
+
+        for i in range(MAX_TRACKED_PEERS + 100):
+            self.rate_limiter.requests[f"10.0.0.{i}"] = [now - i * 0.001]
+
+        self.rate_limiter._prune(now)
+
+        assert len(self.rate_limiter.requests) <= MAX_TRACKED_PEERS

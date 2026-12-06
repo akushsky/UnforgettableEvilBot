@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -51,9 +52,19 @@ class BaseRepository(BaseService):
             )
         return result
 
-    def get_all(self, db: Session, skip: int = 0, limit: int = 100) -> list[Any]:
-        """Get all records with pagination"""
+    def get_all(self, db: Session, skip: int, limit: int) -> list[Any]:
+        """Get one page of records; pagination is the caller's decision"""
         return db.query(self.model).offset(skip).limit(limit).all()
+
+    def iter_all(self, db: Session, batch_size: int = 500) -> Iterator[Any]:
+        """Iterate over every row in batches, no silent cap"""
+        offset = 0
+        while True:
+            batch = self.get_all(db, offset, batch_size)
+            if not batch:
+                return
+            yield from batch
+            offset += batch_size
 
     def create(self, db: Session, obj_in: dict[str, Any]) -> Any:
         """Create a new record"""
@@ -123,8 +134,13 @@ class UserRepository(BaseRepository):
         )
 
     def get_active_users_with_whatsapp(self, db: Session) -> list[User]:
-        """Get all active users with WhatsApp connected"""
-        return db.query(User).filter(User.is_active, User.whatsapp_connected).all()
+        """Get all active users, regardless of WhatsApp connection state.
+
+        The bridge decides which sessions to restore from its own state, so it
+        needs the full active list — not only users the DB thinks are
+        connected. Name kept for backward compatibility.
+        """
+        return db.query(User).filter(User.is_active).all()
 
     def get_suspended_users_with_whatsapp(self, db: Session) -> list[User]:
         """Get suspended users with active WhatsApp connections"""
@@ -178,6 +194,20 @@ class MonitoredChatRepository(BaseRepository):
         return (
             db.query(MonitoredChat)
             .filter(MonitoredChat.user_id == user_id, MonitoredChat.chat_id == chat_id)
+            .first()
+        )
+
+    def get_by_user_and_any_chat_id(
+        self, db: Session, user_id: int, chat_id: str
+    ) -> MonitoredChat | None:
+        """Get a chat matching either its primary or alternate JID form"""
+        return (
+            db.query(MonitoredChat)
+            .filter(
+                MonitoredChat.user_id == user_id,
+                (MonitoredChat.chat_id == chat_id)
+                | (MonitoredChat.chat_id_alt == chat_id),
+            )
             .first()
         )
 

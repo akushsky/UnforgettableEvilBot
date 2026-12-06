@@ -69,7 +69,7 @@ def _validate_and_sanitize_message(
 ) -> tuple[str, str, str | None]:
     """Validate and sanitize message input data"""
     sanitized_content = (
-        SecurityValidators.sanitize_input(
+        SecurityValidators.sanitize_message_text(
             message.content, max_length=MAX_CONTENT_LENGTH
         )
         if message.content
@@ -80,10 +80,9 @@ def _validate_and_sanitize_message(
         if message.chatName
         else ""
     )
+    sender = message.senderPn or message.sender
     sanitized_sender = (
-        SecurityValidators.sanitize_input(message.sender, max_length=100)
-        if message.sender
-        else None
+        SecurityValidators.sanitize_input(sender, max_length=100) if sender else None
     )
     return sanitized_content, sanitized_chat_name, sanitized_sender
 
@@ -97,35 +96,34 @@ def _get_user_id(message: WhatsAppMessageWebhook) -> int:
         raise HTTPException(status_code=400, detail="Invalid user ID format") from None
 
 
-def _validate_user(user_id: int, db: Session) -> User:
-    """Validate that user exists and is active"""
+def _get_user_or_404(user_id: int, db: Session) -> User:
+    """Fetch the user, 404 when unknown so the bridge records a final failure"""
     user = repository_factory.get_user_repository().get_by_id(db, user_id)
     if not user:
         logger.warning(f"User {user_id} not found")
         raise HTTPException(status_code=404, detail="User not found")
-
-    if not user.is_active:
-        logger.info(
-            f"User {user_id} ({user.username}) is suspended - skipping message processing"
-        )
-        raise HTTPException(status_code=200, detail="User is suspended")
-
     return user
 
 
 def _validate_monitored_chat(
-    user_id: int, chat_id: str, chat_name: str, db: Session
+    user_id: int, message: WhatsAppMessageWebhook, chat_name: str, db: Session
 ) -> MonitoredChat | None:
-    """Validate that chat is being monitored"""
+    """Match a monitored chat by either JID form the bridge can report."""
     monitored_chat = (
-        repository_factory.get_monitored_chat_repository().get_by_user_and_chat_id(
-            db, user_id, chat_id
+        repository_factory.get_monitored_chat_repository().get_by_user_and_any_chat_id(
+            db, user_id, message.chatId
         )
     )
 
+    if monitored_chat and message.chatIdAlt and not monitored_chat.chat_id_alt:
+        monitored_chat.chat_id_alt = SecurityValidators.sanitize_input(
+            message.chatIdAlt, max_length=100
+        )
+        db.commit()
+
     if not monitored_chat:
         logger.info(
-            f"Chat {chat_id} ({chat_name}) is not monitored by user {user_id} - skipping message"
+            f"Chat {message.chatId} ({chat_name}) is not monitored by user {user_id} - skipping message"
         )
         return None
 
@@ -171,15 +169,8 @@ def _digest_importance_floor(user_id: int, db: Session) -> int:
 
 
 def _parse_timestamp(timestamp: str) -> datetime:
-    """Parse timestamp safely"""
-    try:
-        if timestamp.endswith("Z"):
-            return datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-        else:
-            return datetime.fromisoformat(timestamp)
-    except Exception as e:
-        logger.warning(f"Failed to parse timestamp '{timestamp}': {e}")
-        return datetime.now(UTC)
+    """Parse the ISO-8601 timestamp; the schema already rejected invalid input."""
+    return datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
 
 
 def _save_message(
@@ -279,11 +270,16 @@ async def receive_whatsapp_message(
 
         # Validate user
         user_id = _get_user_id(message)
-        _validate_user(user_id, db)
+        user = _get_user_or_404(user_id, db)
+        if not user.is_active:
+            logger.info(
+                f"User {user_id} ({user.username}) is suspended - skipping message processing"
+            )
+            return {"status": "skipped", "reason": "suspended"}
 
         # Validate monitored chat
         monitored_chat = _validate_monitored_chat(
-            user_id, message.chatId, sanitized_chat_name, db
+            user_id, message, sanitized_chat_name, db
         )
 
         # Skip if chat is not monitored
@@ -351,24 +347,26 @@ async def whatsapp_connected(
     """Notification about WhatsApp client connection with validation"""
     try:
         # Validate connection data
-        if not connection.userId:
-            raise HTTPException(status_code=400, detail="Invalid user ID")
+        try:
+            user_id = int(connection.userId)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Invalid user ID") from None
 
         logger.info(f"WhatsApp client connected for user {connection.userId}")
 
-        user = repository_factory.get_user_repository().get_by_id(
-            db, int(connection.userId)
-        )
-        if user:
-            user.whatsapp_connected = True
-            user.whatsapp_last_seen = datetime.now(UTC)
-            user.whatsapp_session_id = f"session_{connection.userId}"
-            db.commit()
+        user = repository_factory.get_user_repository().get_by_id(db, user_id)
+        if not user:
+            raise HTTPException(status_code=404, detail="User not found")
 
-            # Start connection restoration in the background
-            background_tasks.add_task(
-                reconnection_service.handle_connection_restored, connection.userId
-            )
+        user.whatsapp_connected = True
+        user.whatsapp_last_seen = datetime.now(UTC)
+        user.whatsapp_session_id = f"session_{connection.userId}"
+        db.commit()
+
+        # Start connection restoration in the background
+        background_tasks.add_task(
+            reconnection_service.handle_connection_restored, connection.userId
+        )
 
         return {"status": "success", "message": "Connection status updated"}
 
@@ -389,7 +387,7 @@ async def whatsapp_webhook_health():
 async def get_active_users(db: Session = Depends(get_db)):
     """Get active users for WhatsApp bridge restoration"""
     try:
-        # Get active users with WhatsApp connected
+        # All active users: the bridge restores whatever sessions it has.
         active_users = (
             repository_factory.get_user_repository().get_active_users_with_whatsapp(db)
         )
@@ -417,25 +415,28 @@ async def whatsapp_disconnected(
     """Notification about WhatsApp client disconnection"""
     try:
         # Validate connection data
-        if not connection.userId:
-            raise HTTPException(status_code=400, detail="Invalid user ID")
+        try:
+            user_id = int(connection.userId)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Invalid user ID") from None
 
         logger.info(f"WhatsApp client disconnected for user {connection.userId}")
 
-        user = repository_factory.get_user_repository().get_by_id(
-            db, int(connection.userId)
-        )
-        if user:
-            user.whatsapp_connected = False
-            user.whatsapp_last_seen = datetime.now(UTC)
-            db.commit()
+        user = repository_factory.get_user_repository().get_by_id(db, user_id)
+        if not user:
+            raise HTTPException(status_code=404, detail="User not found")
 
-            if user.telegram_channel_id:
-                telegram_service = get_telegram_service()
-                notification = f"❌ WhatsApp отключен для пользователя {user.username}"
-                await telegram_service.send_notification(
-                    user.telegram_channel_id, notification
-                )
+        user.whatsapp_connected = False
+        user.whatsapp_last_seen = datetime.now(UTC)
+        user.whatsapp_session_id = None
+        db.commit()
+
+        if user.telegram_channel_id:
+            telegram_service = get_telegram_service()
+            notification = f"❌ WhatsApp отключен для пользователя {user.username}"
+            await telegram_service.send_notification(
+                user.telegram_channel_id, notification
+            )
 
         return {"status": "success", "message": "Disconnection status updated"}
 
@@ -453,7 +454,7 @@ async def analyze_and_save_message(
     from app.database.connection import get_db_session
 
     try:
-        sanitized_content = SecurityValidators.sanitize_input(
+        sanitized_content = SecurityValidators.sanitize_message_text(
             message.content, max_length=MAX_CONTENT_LENGTH
         )
         if not sanitized_content:
@@ -489,7 +490,7 @@ async def analyze_and_save_message(
                     chat_id=chat_db_id,
                     message_id=message.messageId,
                     sender=SecurityValidators.sanitize_input(
-                        message.sender or "", max_length=100
+                        (message.senderPn or message.sender) or "", max_length=100
                     ),
                     content=sanitized_content,
                     timestamp=_parse_timestamp(message.timestamp),
@@ -521,6 +522,17 @@ async def analyze_and_save_message(
 
     except Exception as e:
         logger.error(f"Error analyzing and saving message: {e}")
+        # Bump the attempt counter and leave ai_analyzed=False so a later
+        # retry driver can pick the row up.
+        try:
+            with get_db_session() as db:
+                stored_message = repository_factory.get_whatsapp_message_repository().get_by_message_id(
+                    db, message.messageId
+                )
+                if stored_message is not None:
+                    stored_message.processing_attempts += 1
+        except Exception as bump_error:
+            logger.error(f"Failed to bump processing_attempts: {bump_error}")
 
 
 async def send_urgent_notification(message: WhatsAppMessageWebhook, user_id: str):
@@ -544,7 +556,7 @@ async def send_urgent_notification(message: WhatsAppMessageWebhook, user_id: str
                 )
                 return
 
-            monitored_chat = repository_factory.get_monitored_chat_repository().get_by_user_and_chat_id(
+            monitored_chat = repository_factory.get_monitored_chat_repository().get_by_user_and_any_chat_id(
                 db, int(user_id), message.chatId
             )
 
@@ -559,11 +571,11 @@ async def send_urgent_notification(message: WhatsAppMessageWebhook, user_id: str
 
             telegram_channel_id = user.telegram_channel_id
 
-        sanitized_content = SecurityValidators.sanitize_input(
+        sanitized_content = SecurityValidators.sanitize_message_text(
             message.content, max_length=2000
         )
         sanitized_sender = SecurityValidators.sanitize_input(
-            message.sender or "", max_length=100
+            (message.senderPn or message.sender) or "", max_length=100
         )
 
         openai_service = get_openai_service()

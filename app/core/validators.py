@@ -42,8 +42,17 @@ class SecurityValidators:
         return strength_score >= 3
 
     @staticmethod
+    def _strip_control_chars(text: str) -> str:
+        """Remove control characters that cannot be rendered or stored safely"""
+        return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
+
+    @staticmethod
     def sanitize_input(text: str, max_length: int = 1000) -> str:
-        """Clean input text from potentially dangerous characters"""
+        """Trim, cap length and drop control characters.
+
+        HTML escaping is Jinja's job — substrings like "script" and characters
+        like quotes stay intact so legitimate text is not corrupted.
+        """
         if not text:
             return ""
 
@@ -51,12 +60,22 @@ class SecurityValidators:
         if len(text) > max_length:
             text = text[:max_length]
 
-        # Remove potentially dangerous characters
-        dangerous_chars = ["<", ">", '"', "'", "&", "script", "javascript"]
-        for char in dangerous_chars:
-            text = text.replace(char, "")
+        return SecurityValidators._strip_control_chars(text).strip()
 
-        return text.strip()
+    @staticmethod
+    def sanitize_message_text(text: str, max_length: int = 1000) -> str:
+        """Sanitize a message body: length cap and control characters only.
+
+        Message content is stored verbatim apart from these bounds — the
+        bridge sends real chat text that must not be mangled.
+        """
+        if not text:
+            return ""
+
+        if len(text) > max_length:
+            text = text[:max_length]
+
+        return SecurityValidators._strip_control_chars(text).strip()
 
 
 class SecureUserCreate(BaseModel):
@@ -117,7 +136,7 @@ class SecureMessageInput(BaseModel):
         Args:
             v: Description of v.
         """
-        return SecurityValidators.sanitize_input(v, max_length=5000)
+        return SecurityValidators.sanitize_message_text(v, max_length=5000)
 
     @field_validator("chat_name")
     @classmethod

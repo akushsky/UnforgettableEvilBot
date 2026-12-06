@@ -25,8 +25,8 @@ class DataCleanupService:
             # Get settings for all users
             from app.core.user_utils import get_user_settings
 
-            # Get all users
-            users = repository_factory.get_user_repository().get_all(db)
+            # Get all users (every row, paged — no silent cap)
+            users = repository_factory.get_user_repository().iter_all(db)
 
             for user in users:
                 user_setting = get_user_settings(user.id, db)

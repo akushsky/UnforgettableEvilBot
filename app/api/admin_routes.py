@@ -1,6 +1,7 @@
 import httpx
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Form, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth.admin_auth import get_admin_auth_dependency
@@ -9,6 +10,7 @@ from app.core.repository_factory import repository_factory
 from app.database.connection import get_db
 from app.dependencies import get_whatsapp_service
 from app.models.database import MonitoredChat
+from app.whatsapp.service import bridge_headers
 from config.logging_config import get_logger
 from config.settings import settings
 
@@ -34,8 +36,15 @@ async def get_available_chats(user_id: int, db: Session = Depends(get_db)):
 
     try:
         whatsapp_service = get_whatsapp_service()
-        chats = await whatsapp_service.get_chats(user_id)
-        return JSONResponse({"status": "success", "chats": chats})
+        result = await whatsapp_service.get_chats(user_id)
+        if not result.get("ok"):
+            return JSONResponse(
+                {
+                    "status": "error",
+                    "message": result.get("error") or "Error getting chats",
+                }
+            )
+        return JSONResponse({"status": "success", "chats": result.get("chats", [])})
     except Exception as e:
         logger.error(f"Error getting chats for user {user_id}: {e}")
         return JSONResponse(
@@ -65,11 +74,23 @@ async def add_monitored_chat(
             user_id=user_id, chat_id=chat_id, chat_name=chat_name, chat_type=chat_type
         )
         db.add(new_chat)
-        db.commit()
-        logger.info(f"User {user_id}: chat {chat_id} added for monitoring")
-        return RedirectResponse(
-            url=f"/admin/users/{user_id}?msg=added", status_code=303
-        )
+        try:
+            db.commit()
+        except IntegrityError:
+            # A concurrent request inserted the same (user_id, chat_id) —
+            # the unique constraint turned the race into a conflict, so fetch
+            # the winner and report "already monitored" instead of a 500.
+            db.rollback()
+            existing_chat = repository_factory.get_monitored_chat_repository().get_by_user_and_chat_id(
+                db, user_id, chat_id
+            )
+            if existing_chat is None:
+                raise
+        else:
+            logger.info(f"User {user_id}: chat {chat_id} added for monitoring")
+            return RedirectResponse(
+                url=f"/admin/users/{user_id}?msg=added", status_code=303
+            )
 
     if not existing_chat.is_active:
         existing_chat.is_active = True
@@ -123,12 +144,18 @@ async def rename_monitored_chat(
 
 
 @router.get("/users/{user_id}/qr")
-async def get_user_qr_code(user_id: int, db: Session = Depends(get_db)):
+async def get_user_qr_code(
+    user_id: int,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
     """Get a QR code for the user.
 
     Brand-new users have no Baileys client yet. The admin UI historically only
     polled GET /qr, which 404s forever unless something else called
-    POST /initialize. Kick off initialize on 404 so pairing can proceed.
+    POST /initialize. On a 404 we kick off initialize as a background task and
+    answer pending immediately instead of holding the request open while the
+    bridge spins up a client.
     """
     repository_factory.get_user_repository().get_by_id_or_404(db, user_id)
 
@@ -138,7 +165,9 @@ async def get_user_qr_code(user_id: int, db: Session = Depends(get_db)):
         async with httpx.AsyncClient(timeout=30.0) as client:
             logger.debug(f"Getting QR code for user {user_id}")
 
-            qr_response = await client.get(f"{bridge_url}/qr/{user_id}")
+            qr_response = await client.get(
+                f"{bridge_url}/qr/{user_id}", headers=bridge_headers()
+            )
             logger.debug(f"QR response status: {qr_response.status_code}")
 
             if qr_response.status_code == 200:
@@ -148,39 +177,31 @@ async def get_user_qr_code(user_id: int, db: Session = Depends(get_db)):
                     "status": "success",
                     "qr_code": qr_data.get("qrCode"),
                     "timestamp": qr_data.get("timestamp"),
+                    "pairing_blocked": bool(qr_data.get("pairingBlocked", False)),
+                    "pairing_block_reason": qr_data.get("pairingBlockReason"),
                     "message": "QR-код готов для сканирования",
                 }
             elif qr_response.status_code == 404:
+                pairing_blocked = False
+                pairing_block_reason = None
+                try:
+                    body = qr_response.json()
+                    if isinstance(body, dict):
+                        pairing_blocked = bool(body.get("pairingBlocked", False))
+                        pairing_block_reason = body.get("pairingBlockReason")
+                except ValueError:
+                    pass
+
                 whatsapp_service = get_whatsapp_service()
-                started = await whatsapp_service.initialize_client(user_id)
-                if not started:
-                    logger.error(
-                        f"QR not available and initialize failed for user {user_id}"
-                    )
-                    return JSONResponse(
-                        status_code=500,
-                        content={
-                            "status": "error",
-                            "message": (
-                                "Не удалось запустить WhatsApp клиент для генерации QR-кода"
-                            ),
-                        },
-                    )
+                background_tasks.add_task(whatsapp_service.initialize_client, user_id)
 
-                # Baileys may already have emitted a QR during initialize.
-                qr_retry = await client.get(f"{bridge_url}/qr/{user_id}")
-                if qr_retry.status_code == 200:
-                    qr_data = qr_retry.json()
-                    return {
-                        "status": "success",
-                        "qr_code": qr_data.get("qrCode"),
-                        "timestamp": qr_data.get("timestamp"),
-                        "message": "QR-код готов для сканирования",
-                    }
-
-                logger.debug(f"Client initialized for user {user_id}; QR still pending")
+                logger.debug(
+                    f"Client initialization queued for user {user_id}; QR pending"
+                )
                 return {
                     "status": "pending",
+                    "pairing_blocked": pairing_blocked,
+                    "pairing_block_reason": pairing_block_reason,
                     "message": "QR-код пока не готов, попробуйте через несколько секунд",
                 }
             else:
@@ -229,20 +250,34 @@ async def check_qr_code(user_id: int):
     try:
         async with httpx.AsyncClient() as client:
             qr_response = await client.get(
-                f"{settings.WHATSAPP_BRIDGE_URL}/qr/{user_id}"
+                f"{settings.WHATSAPP_BRIDGE_URL}/qr/{user_id}",
+                headers=bridge_headers(),
             )
+            qr_data = {}
+            try:
+                body = qr_response.json()
+                if isinstance(body, dict):
+                    qr_data = body
+            except ValueError:
+                pass
             if qr_response.status_code == 200:
-                qr_data = qr_response.json()
                 return JSONResponse(
                     {
                         "status": "ready",
-                        "qr_code": qr_data["qrCode"],
-                        "timestamp": qr_data["timestamp"],
+                        "qr_code": qr_data.get("qrCode"),
+                        "timestamp": qr_data.get("timestamp"),
+                        "pairing_blocked": bool(qr_data.get("pairingBlocked", False)),
+                        "pairing_block_reason": qr_data.get("pairingBlockReason"),
                     }
                 )
             else:
                 return JSONResponse(
-                    {"status": "not_ready", "message": "QR code not available yet"}
+                    {
+                        "status": "not_ready",
+                        "pairing_blocked": bool(qr_data.get("pairingBlocked", False)),
+                        "pairing_block_reason": qr_data.get("pairingBlockReason"),
+                        "message": "QR code not available yet",
+                    }
                 )
     except Exception as e:
         return JSONResponse({"status": "error", "message": str(e)})
@@ -279,7 +314,7 @@ async def request_user_pairing_code(
         whatsapp_service = get_whatsapp_service()
         result = await whatsapp_service.request_pairing_code(user_id, phone)
 
-        if result.get("success") and result.get("code"):
+        if result.get("ok") and result.get("code"):
             return JSONResponse(
                 {
                     "status": "success",
@@ -321,18 +356,23 @@ async def get_user_whatsapp_status(user_id: int, db: Session = Depends(get_db)):
         bridge_connected = False
         pairing_stopped = False
         pairing_stop_reason = None
+        pairing_blocked = False
+        pairing_block_reason = None
         awaiting_pairing = False
 
         async with httpx.AsyncClient(timeout=5.0) as client:
             try:
                 bridge_response = await client.get(
-                    f"{settings.WHATSAPP_BRIDGE_URL}/status/{user_id}"
+                    f"{settings.WHATSAPP_BRIDGE_URL}/status/{user_id}",
+                    headers=bridge_headers(),
                 )
                 if bridge_response.status_code == 200:
                     bridge_data = bridge_response.json()
                     bridge_connected = bridge_data.get("connected", False)
                     pairing_stopped = bool(bridge_data.get("pairingStopped", False))
                     pairing_stop_reason = bridge_data.get("pairingStopReason")
+                    pairing_blocked = bool(bridge_data.get("pairingBlocked", False))
+                    pairing_block_reason = bridge_data.get("pairingBlockReason")
                     awaiting_pairing = bool(bridge_data.get("awaitingPairing", False))
             except Exception as e:
                 logger.warning(f"Bridge status check failed: {e}")
@@ -344,6 +384,8 @@ async def get_user_whatsapp_status(user_id: int, db: Session = Depends(get_db)):
                 "bridge_connected": bridge_connected,
                 "pairing_stopped": pairing_stopped,
                 "pairing_stop_reason": pairing_stop_reason,
+                "pairing_blocked": pairing_blocked,
+                "pairing_block_reason": pairing_block_reason,
                 "awaiting_pairing": awaiting_pairing,
                 "status": (
                     "connected" if (db_status or bridge_connected) else "disconnected"
@@ -362,34 +404,20 @@ async def get_user_whatsapp_status(user_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/users/{user_id}/whatsapp/update-status")
-async def update_user_whatsapp_status(
-    user_id: int, request: Request, db: Session = Depends(get_db)
-):
-    """Update the user's WhatsApp connection status"""
-    user = repository_factory.get_user_repository().get_by_id_or_404(db, user_id)
+async def update_user_whatsapp_status(user_id: int, db: Session = Depends(get_db)):
+    """No-op kept for admin-UI compatibility.
 
-    try:
-        body = await request.json()
-        connected = body.get("connected", False)
+    The bridge owns the connection state and reports it through its webhooks;
+    the browser must not write whatsapp_connected / whatsapp_session_id.
+    """
+    repository_factory.get_user_repository().get_by_id_or_404(db, user_id)
 
-        user.whatsapp_connected = connected
-        user.whatsapp_session_id = f"user_{user_id}" if connected else None
-        db.commit()
-
-        return JSONResponse(
-            {
-                "status": "success",
-                "message": f"User status updated to {'connected' if connected else 'disconnected'}",
-            }
-        )
-    except Exception as e:
-        return JSONResponse(
-            status_code=500,
-            content={
-                "status": "error",
-                "message": f"Failed to update status: {e!s}",
-            },
-        )
+    return JSONResponse(
+        {
+            "status": "success",
+            "message": "No-op: connection state is owned by the bridge",
+        }
+    )
 
 
 # --- Digest routes ---
@@ -405,7 +433,10 @@ async def generate_immediate_digest(user_id: int, db: Session = Depends(get_db))
             status_code=400,
             content={"status": "error", "message": "Пользователь приостановлен"},
         )
-    if not user.whatsapp_connected:
+    # A live WhatsApp session is only required when the digest itself is
+    # delivered over WhatsApp; Telegram delivery works from stored messages.
+    preference = getattr(user.digest_preference, "name", None)
+    if preference == "whatsapp" and not user.whatsapp_connected:
         return JSONResponse(
             status_code=400,
             content={"status": "error", "message": "WhatsApp не подключен"},
@@ -608,7 +639,9 @@ async def system_status():
         async with httpx.AsyncClient() as client:
             try:
                 response = await client.get(
-                    f"{settings.WHATSAPP_BRIDGE_URL}/health", timeout=5.0
+                    f"{settings.WHATSAPP_BRIDGE_URL}/health",
+                    headers=bridge_headers(),
+                    timeout=5.0,
                 )
                 bridge_status = (
                     response.json()

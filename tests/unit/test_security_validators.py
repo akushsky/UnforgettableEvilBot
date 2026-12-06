@@ -60,24 +60,18 @@ class TestSecurityValidators:
             result = SecurityValidators.validate_password_strength(password)
             assert result is False
 
-    def test_sanitize_input_removes_dangerous_chars(self):
-        """Test that dangerous characters are removed from input."""
+    def test_sanitize_input_keeps_markup_verbatim(self):
+        """Markup is stored as-is; escaping happens at render time."""
         malicious_input = "<script>alert('xss')</script>Hello world"
         sanitized = SecurityValidators.sanitize_input(malicious_input)
 
-        assert "<script>" not in sanitized
-        assert "Hello world" in sanitized
+        assert sanitized == malicious_input
 
-    def test_sanitize_input_removes_html_tags(self):
-        """Test that HTML tags are removed from input."""
-        html_input = "<p>Hello <b>world</b></p>"
-        sanitized = SecurityValidators.sanitize_input(html_input)
+    def test_sanitize_input_removes_control_characters(self):
+        """Only control characters are stripped from input."""
+        sanitized = SecurityValidators.sanitize_input("a\x00b\x1fc\x7fd")
 
-        # The sanitization removes < and > characters, so we check for the
-        # expected result
-        assert "<p>" not in sanitized
-        assert "<b>" not in sanitized
-        assert "pHello bworld/b/p" in sanitized  # This is the actual behavior
+        assert sanitized == "abcd"
 
     def test_sanitize_input_preserves_safe_content(self):
         """Test that safe content is preserved."""
@@ -101,13 +95,10 @@ class TestSecurityValidators:
         assert valid_message.chat_name == "Test Chat"
 
     def test_secure_message_input_sanitization(self):
-        """Test that SecureMessageInput automatically sanitizes content."""
+        """SecureMessageInput keeps text verbatim; only bounds apply."""
         message = SecureMessageInput(
             content="<script>alert('xss')</script>Hello", chat_name="<b>Test</b> Chat"
         )
 
-        assert "<script>" not in message.content
-        assert message.chat_name is not None
-        assert "<b>" not in message.chat_name
-        assert "Hello" in message.content
-        assert "bTest/b Chat" in message.chat_name  # This is the actual behavior
+        assert message.content == "<script>alert('xss')</script>Hello"
+        assert message.chat_name == "<b>Test</b> Chat"

@@ -59,7 +59,7 @@ def _mock_repositories(existing_message=None, chat_db_id=42, user=None):
     monitored_chat = Mock()
     monitored_chat.id = chat_db_id
     chat_repo = Mock()
-    chat_repo.get_by_user_and_chat_id.return_value = monitored_chat
+    chat_repo.get_by_user_and_any_chat_id.return_value = monitored_chat
     repo_factory.get_monitored_chat_repository.return_value = chat_repo
 
     message_repo = Mock()
@@ -568,7 +568,7 @@ class TestMessagePersistedBeforeAnalysis:
         background_tasks = BackgroundTasks()
         message = _make_webhook_message()
         repo_factory = _mock_repositories()
-        repo_factory.get_monitored_chat_repository().get_by_user_and_chat_id.return_value = (
+        repo_factory.get_monitored_chat_repository().get_by_user_and_any_chat_id.return_value = (
             None
         )
 
@@ -799,7 +799,7 @@ class TestUrgentNotificationSettings:
         openai_service.translate_to_russian = AsyncMock(return_value="перевод")
 
         repo_factory = _mock_repositories(user=user)
-        repo_factory.get_monitored_chat_repository().get_by_user_and_chat_id.return_value.custom_name = (
+        repo_factory.get_monitored_chat_repository().get_by_user_and_any_chat_id.return_value.custom_name = (
             "Школа"
         )
 
@@ -915,3 +915,276 @@ class TestConnectionRestoredTask:
         task = background_tasks.tasks[0]
         assert task.func == reconnection_service.handle_connection_restored
         assert task.args == ("1",)
+
+
+class TestWebhookEdgeCases:
+    """Edge cases introduced with the Baileys 7.x bridge contract."""
+
+    @pytest.fixture
+    def client(self):
+        """Test client with bridge authentication satisfied."""
+        app = _build_app()
+        app.dependency_overrides[verify_bridge_secret] = lambda: True
+        yield TestClient(app)
+        app.dependency_overrides.clear()
+
+    @pytest.fixture
+    def db(self):
+        return Mock(spec=Session)
+
+    # --- message endpoint ---
+
+    @pytest.mark.asyncio
+    async def test_suspended_user_returns_skipped_body(self, db):
+        """Suspended users get a 200-shaped skipped body, not an error."""
+        background_tasks = BackgroundTasks()
+        message = _make_webhook_message()
+        repo_factory = _mock_repositories(user=create_test_user(id=1, is_active=False))
+
+        with patch("app.api.whatsapp_webhooks.repository_factory", repo_factory):
+            response = await receive_whatsapp_message(message, background_tasks, db)
+
+        assert response == {"status": "skipped", "reason": "suspended"}
+
+    @pytest.mark.asyncio
+    async def test_non_numeric_user_id_rejected(self, db):
+        background_tasks = BackgroundTasks()
+        message = _make_webhook_message(userId="not-a-number")
+
+        with (
+            patch("app.api.whatsapp_webhooks.repository_factory", _mock_repositories()),
+            pytest.raises(HTTPException) as exc_info,
+        ):
+            await receive_whatsapp_message(message, background_tasks, db)
+
+        assert exc_info.value.status_code == 400
+
+    @pytest.mark.asyncio
+    async def test_unknown_user_returns_404(self, db):
+        """Unknown user is a final failure for the bridge, not a silent skip."""
+        background_tasks = BackgroundTasks()
+        message = _make_webhook_message()
+        repo_factory = _mock_repositories()
+        repo_factory.get_user_repository().get_by_id.return_value = None
+
+        with (
+            patch("app.api.whatsapp_webhooks.repository_factory", repo_factory),
+            pytest.raises(HTTPException) as exc_info,
+        ):
+            await receive_whatsapp_message(message, background_tasks, db)
+
+        assert exc_info.value.status_code == 404
+
+    @pytest.mark.asyncio
+    async def test_chat_id_alt_match(self, db):
+        """A chat registered under the alternate JID still matches."""
+        background_tasks = BackgroundTasks()
+        message = _make_webhook_message(chatId="alt-123@lid")
+        monitored_chat = Mock()
+        monitored_chat.id = 42
+        monitored_chat.chat_id = "123@g.us"
+        monitored_chat.chat_id_alt = "alt-123@lid"
+
+        repo_factory = _mock_repositories()
+        repo_factory.get_monitored_chat_repository().get_by_user_and_any_chat_id.return_value = (
+            monitored_chat
+        )
+
+        with patch("app.api.whatsapp_webhooks.repository_factory", repo_factory):
+            response = await receive_whatsapp_message(message, background_tasks, db)
+
+        assert response["status"] == "success"
+        repo_factory.get_monitored_chat_repository().get_by_user_and_any_chat_id.assert_called_once_with(
+            db, 1, "alt-123@lid"
+        )
+
+    @pytest.mark.asyncio
+    async def test_chat_id_alt_stored_when_empty(self, db):
+        """chatIdAlt from the payload is persisted on the matched chat."""
+        background_tasks = BackgroundTasks()
+        message = _make_webhook_message(chatIdAlt="alt-123@lid")
+        monitored_chat = Mock()
+        monitored_chat.id = 42
+        monitored_chat.chat_id = "123@g.us"
+        monitored_chat.chat_id_alt = None
+
+        repo_factory = _mock_repositories()
+        repo_factory.get_monitored_chat_repository().get_by_user_and_any_chat_id.return_value = (
+            monitored_chat
+        )
+
+        with patch("app.api.whatsapp_webhooks.repository_factory", repo_factory):
+            response = await receive_whatsapp_message(message, background_tasks, db)
+
+        assert response["status"] == "success"
+        assert monitored_chat.chat_id_alt == "alt-123@lid"
+
+    def test_importance_out_of_bounds_rejected(self, client):
+        """importance outside 1..5 is a 422, not silently stored."""
+        payload = {
+            "userId": "1",
+            "messageId": "msg-1",
+            "chatId": "123@g.us",
+            "content": "hi",
+            "timestamp": "2026-01-01T10:00:00Z",
+            "importance": 6,
+        }
+        response = client.post("/webhook/whatsapp/message", json=payload)
+        assert response.status_code == 422
+
+        payload["importance"] = 0
+        response = client.post("/webhook/whatsapp/message", json=payload)
+        assert response.status_code == 422
+
+    def test_invalid_timestamp_rejected(self, client):
+        """A non-ISO-8601 timestamp is a 422 instead of silently now()."""
+        payload = {
+            "userId": "1",
+            "messageId": "msg-1",
+            "chatId": "123@g.us",
+            "content": "hi",
+            "timestamp": "not-a-timestamp",
+            "importance": 2,
+        }
+        response = client.post("/webhook/whatsapp/message", json=payload)
+        assert response.status_code == 422
+
+    # --- connected / disconnected ---
+
+    @pytest.mark.asyncio
+    async def test_connected_non_numeric_user_id(self, db):
+        from app.api.whatsapp_webhooks import (
+            WhatsAppConnectionWebhook,
+            whatsapp_connected,
+        )
+
+        connection = WhatsAppConnectionWebhook(
+            userId="abc", timestamp="2026-01-01T10:00:00Z"
+        )
+
+        with (
+            patch("app.api.whatsapp_webhooks.repository_factory", _mock_repositories()),
+            pytest.raises(HTTPException) as exc_info,
+        ):
+            await whatsapp_connected(connection, BackgroundTasks(), db)
+
+        assert exc_info.value.status_code == 400
+
+    @pytest.mark.asyncio
+    async def test_connected_unknown_user_404(self, db):
+        from app.api.whatsapp_webhooks import (
+            WhatsAppConnectionWebhook,
+            whatsapp_connected,
+        )
+
+        connection = WhatsAppConnectionWebhook(
+            userId="99", timestamp="2026-01-01T10:00:00Z"
+        )
+        repo_factory = _mock_repositories()
+        repo_factory.get_user_repository().get_by_id.return_value = None
+
+        with (
+            patch("app.api.whatsapp_webhooks.repository_factory", repo_factory),
+            pytest.raises(HTTPException) as exc_info,
+        ):
+            await whatsapp_connected(connection, BackgroundTasks(), db)
+
+        assert exc_info.value.status_code == 404
+
+    @pytest.mark.asyncio
+    async def test_disconnected_non_numeric_user_id(self, db):
+        from app.api.whatsapp_webhooks import (
+            WhatsAppConnectionWebhook,
+            whatsapp_disconnected,
+        )
+
+        connection = WhatsAppConnectionWebhook(
+            userId="abc", timestamp="2026-01-01T10:00:00Z"
+        )
+
+        with (
+            patch("app.api.whatsapp_webhooks.repository_factory", _mock_repositories()),
+            pytest.raises(HTTPException) as exc_info,
+        ):
+            await whatsapp_disconnected(connection, db)
+
+        assert exc_info.value.status_code == 400
+
+    @pytest.mark.asyncio
+    async def test_disconnected_unknown_user_404(self, db):
+        from app.api.whatsapp_webhooks import (
+            WhatsAppConnectionWebhook,
+            whatsapp_disconnected,
+        )
+
+        connection = WhatsAppConnectionWebhook(
+            userId="99", timestamp="2026-01-01T10:00:00Z"
+        )
+        repo_factory = _mock_repositories()
+        repo_factory.get_user_repository().get_by_id.return_value = None
+
+        with (
+            patch("app.api.whatsapp_webhooks.repository_factory", repo_factory),
+            pytest.raises(HTTPException) as exc_info,
+        ):
+            await whatsapp_disconnected(connection, db)
+
+        assert exc_info.value.status_code == 404
+
+    @pytest.mark.asyncio
+    async def test_disconnected_clears_session_id(self, db):
+        """Disconnect clears whatsapp_session_id alongside the flag."""
+        from app.api.whatsapp_webhooks import (
+            WhatsAppConnectionWebhook,
+            whatsapp_disconnected,
+        )
+
+        user = create_test_user(id=1, is_active=True)
+        user.whatsapp_session_id = "session_1"
+        user.telegram_channel_id = None
+        connection = WhatsAppConnectionWebhook(
+            userId="1", timestamp="2026-01-01T10:00:00Z"
+        )
+
+        with patch(
+            "app.api.whatsapp_webhooks.repository_factory",
+            _mock_repositories(user=user),
+        ):
+            response = await whatsapp_disconnected(connection, db)
+
+        assert response["status"] == "success"
+        assert user.whatsapp_connected is False
+        assert user.whatsapp_session_id is None
+
+    # --- analysis failure bookkeeping ---
+
+    @pytest.mark.asyncio
+    async def test_analysis_failure_increments_processing_attempts(self):
+        """A failed analysis leaves ai_analyzed=False and bumps attempts."""
+        db = Mock(spec=Session)
+        stored = Mock(spec=WhatsAppMessage)
+        stored.message_id = "msg-1"
+        stored.ai_analyzed = False
+        stored.processing_attempts = 0
+
+        repo_factory = _mock_repositories(existing_message=stored)
+        openai_service = Mock()
+        openai_service.analyze_message_importance = AsyncMock(
+            side_effect=RuntimeError("openai down")
+        )
+
+        with (
+            patch("app.api.whatsapp_webhooks.repository_factory", repo_factory),
+            patch(
+                "app.api.whatsapp_webhooks.get_openai_service",
+                return_value=openai_service,
+            ),
+            patch(
+                "app.database.connection.get_db_session",
+                lambda: _fake_db_session(db),
+            ),
+        ):
+            await analyze_and_save_message(_make_webhook_message(), 42, "1")
+
+        assert stored.processing_attempts == 1
+        assert stored.ai_analyzed is False

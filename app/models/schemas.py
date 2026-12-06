@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 
 class UserCreate(BaseModel):
@@ -96,12 +96,25 @@ class WhatsAppMessageWebhook(BaseModel):
     userId: str
     messageId: str
     chatId: str
+    chatIdAlt: str | None = None
     chatName: str | None = ""
     chatType: str = "unknown"
     sender: str | None = None
+    senderPn: str | None = None
+    senderAlt: str | None = None
     content: str | None = ""
     timestamp: str
-    importance: int = 2
+    importance: int = Field(default=2, ge=1, le=5)
     hasMedia: bool = False
     fromMe: bool | None = None
     type: str | None = None
+
+    @field_validator("timestamp")
+    @classmethod
+    def validate_timestamp(cls, v):
+        """Reject non-ISO-8601 timestamps with a 422 instead of guessing now()"""
+        try:
+            datetime.fromisoformat(v.replace("Z", "+00:00"))
+        except (TypeError, ValueError, AttributeError) as e:
+            raise ValueError("timestamp must be ISO-8601") from e
+        return v

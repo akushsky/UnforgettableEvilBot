@@ -96,3 +96,86 @@ class TestAdminLogout:
         assert response.status_code == 303
         assert response.headers["location"] == "/admin/login"
         mock_logout.assert_called_once()
+
+
+class TestAdminLoginLockout:
+    """Brute-force protection on POST /admin/login, keyed on the TCP peer."""
+
+    @pytest.fixture(autouse=True)
+    def _reset_login_state(self):
+        import app.api.auth_routes as auth_routes
+
+        auth_routes._login_failures.clear()
+        auth_routes._login_lockouts.clear()
+        auth_routes._login_attempts.clear()
+        yield
+        auth_routes._login_failures.clear()
+        auth_routes._login_lockouts.clear()
+        auth_routes._login_attempts.clear()
+
+    @patch("app.api.auth_routes.get_admin_login_page_with_error")
+    @patch("app.api.auth_routes.verify_admin_password")
+    def test_five_failures_lock_out_the_peer(
+        self, mock_verify_password, mock_error_page, client
+    ):
+        """Five consecutive bad passwords lock the peer out for 15 minutes."""
+        mock_verify_password.return_value = False
+        mock_error_page.return_value = HTMLResponse("no")
+
+        for _ in range(4):
+            response = client.post("/admin/login", data={"password": "wrong"})
+            assert response.status_code == 200
+
+        response = client.post("/admin/login", data={"password": "wrong"})
+        assert response.status_code == 429
+        assert response.headers.get("Retry-After") is not None
+
+        # The lockout also blocks a subsequent correct password.
+        mock_verify_password.return_value = True
+        response = client.post("/admin/login", data={"password": "right"})
+        assert response.status_code == 429
+
+    @patch("app.api.auth_routes.create_admin_session")
+    @patch("app.api.auth_routes.get_admin_login_page_with_error")
+    @patch("app.api.auth_routes.verify_admin_password")
+    def test_successful_login_resets_failure_counter(
+        self, mock_verify_password, mock_error_page, mock_create_session, client
+    ):
+        """A good login clears the consecutive-failure count."""
+        mock_error_page.return_value = HTMLResponse("no")
+        mock_create_session.return_value = "session-1"
+
+        mock_verify_password.return_value = False
+        for _ in range(4):
+            client.post("/admin/login", data={"password": "wrong"})
+
+        mock_verify_password.return_value = True
+        response = client.post(
+            "/admin/login", data={"password": "right"}, follow_redirects=False
+        )
+        assert response.status_code == 303
+
+        # Four more failures must not lock out — the counter restarted at 0.
+        mock_verify_password.return_value = False
+        for _ in range(4):
+            response = client.post("/admin/login", data={"password": "wrong"})
+            assert response.status_code == 200
+
+    @patch("app.api.auth_routes.create_admin_session")
+    @patch("app.api.auth_routes.verify_admin_password")
+    def test_ten_attempts_per_minute_cap(
+        self, mock_verify_password, mock_create_session, client
+    ):
+        """Eleven attempts inside a minute get a 429 with Retry-After."""
+        mock_verify_password.return_value = True
+        mock_create_session.return_value = "session-1"
+
+        for _ in range(10):
+            response = client.post(
+                "/admin/login", data={"password": "right"}, follow_redirects=False
+            )
+            assert response.status_code == 303
+
+        response = client.post("/admin/login", data={"password": "right"})
+        assert response.status_code == 429
+        assert response.headers.get("Retry-After") is not None

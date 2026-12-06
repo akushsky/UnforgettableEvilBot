@@ -97,7 +97,6 @@ class TestGetWhatsAppService:
         self, mock_whatsapp_service, mock_settings
     ):
         """Test that get_whatsapp_service returns a WhatsAppService instance."""
-        mock_settings.WHATSAPP_SESSION_PATH = "/path/session"
         mock_settings.WHATSAPP_BRIDGE_URL = "http://localhost:3000"
         mock_instance = Mock()
         mock_whatsapp_service.return_value = mock_instance
@@ -105,9 +104,7 @@ class TestGetWhatsAppService:
         result = get_whatsapp_service()
 
         assert result is mock_instance
-        mock_whatsapp_service.assert_called_once_with(
-            "/path/session", "http://localhost:3000"
-        )
+        mock_whatsapp_service.assert_called_once_with("http://localhost:3000")
 
     @patch("app.dependencies.settings")
     @patch("app.dependencies.WhatsAppService")
