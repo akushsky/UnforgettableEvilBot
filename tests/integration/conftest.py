@@ -1,4 +1,21 @@
 import asyncio
+import os
+import tempfile
+
+# This conftest is imported before tests/conftest.py::pytest_configure gets a
+# chance to set env defaults, and config.settings reads the nearest .env (which
+# may be a developer file pointing at real Postgres) at import time. Pin the
+# test environment here, before any app module is imported.
+_TEST_DB_PATH = os.path.join(tempfile.mkdtemp(prefix="ueb-itest-"), "test.db")
+os.environ["DATABASE_URL"] = f"sqlite:///{_TEST_DB_PATH}"
+# TESTING=True so /health and /metrics skip live external-service probes.
+os.environ.setdefault("TEST_ENV_FILE", ".env.test")
+os.environ.setdefault("BRIDGE_WEBHOOK_SECRET", "test-bridge-secret")
+os.environ.setdefault("OPENAI_API_KEY", "test-key")
+os.environ.setdefault("ADMIN_PASSWORD", "test-password")
+os.environ.setdefault("TELEGRAM_BOT_TOKEN", "test-bot-token")
+os.environ.setdefault("SECRET_KEY", "test-secret-key")
+
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from datetime import datetime, timedelta
@@ -33,14 +50,34 @@ def event_loop():
 
 @pytest.fixture(scope="session")
 def test_engine():
-    """Create a test database engine using PostgreSQL."""
+    """Create a test database engine (file-backed SQLite + QueuePool).
+
+    The engine is injected into app.database.connection so get_db() /
+    get_db_session() calls made by schedulers and background tasks hit the
+    same database as the fixtures. QueuePool (not StaticPool) because
+    health_check_database() inspects pool.size.
+    """
+    from sqlalchemy import QueuePool
+
+    import app.database.connection as db_connection
+
+    settings.DATABASE_URL = os.environ["DATABASE_URL"]
+    # In a full-suite run the settings singleton may already exist (built by an
+    # earlier conftest) with TESTING=False - realign it so /health and
+    # /metrics skip live external-service probes.
+    settings.TESTING = True
     engine = create_engine(
         settings.DATABASE_URL,
-        poolclass=StaticPool,
+        poolclass=QueuePool,
+        pool_size=5,
+        connect_args={"check_same_thread": False},
         echo=False,
     )
     # Create all tables immediately
     Base.metadata.create_all(bind=engine)
+
+    db_connection._engine = engine
+    db_connection._session_local = None
     return engine
 
 
@@ -308,7 +345,16 @@ def create_test_user(
 
 @pytest.fixture
 def client(db_session) -> TestClient:
-    """Create a test client with DB dependency override."""
+    """Create a test client with DB dependency override.
+
+    The bridge webhooks verify X-Bridge-Secret against
+    settings.BRIDGE_WEBHOOK_SECRET, which may have been built before
+    pytest_configure set the env default - keep both in sync and send the
+    header on every request.
+    """
+    secret = os.environ.get("BRIDGE_WEBHOOK_SECRET") or "test-bridge-secret"
+    os.environ.setdefault("BRIDGE_WEBHOOK_SECRET", secret)
+    settings.BRIDGE_WEBHOOK_SECRET = secret
 
     def _override_get_db():
         try:
@@ -317,6 +363,25 @@ def client(db_session) -> TestClient:
             pass
 
     app.dependency_overrides[get_db] = _override_get_db
-    client = TestClient(app)
+    client = TestClient(app, base_url="https://testserver")
+    client.headers["X-Bridge-Secret"] = secret
+    client.cookies.set("admin_session", make_admin_cookie())
     yield client
     app.dependency_overrides.clear()
+
+
+def make_admin_cookie() -> str:
+    """A real signed admin session cookie for admin-gated routes."""
+    from unittest.mock import Mock
+
+    from app.auth.admin_auth import create_admin_session
+
+    return create_admin_session(Mock(client=Mock(host="testclient")))
+
+
+def bridge_secret() -> str:
+    """The bridge webhook secret, kept in sync between env and settings."""
+    secret = os.environ.get("BRIDGE_WEBHOOK_SECRET") or "test-bridge-secret"
+    os.environ.setdefault("BRIDGE_WEBHOOK_SECRET", secret)
+    settings.BRIDGE_WEBHOOK_SECRET = secret
+    return secret

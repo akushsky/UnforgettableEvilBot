@@ -3,6 +3,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+pytestmark = pytest.mark.integration
+
 from app.core.data_cleanup import DataCleanupService
 from app.core.repository_factory import repository_factory
 from app.models.database import (
@@ -511,41 +513,19 @@ class TestEndToEndWorkflow:
         db_session.add_all(logs)
         db_session.commit()
 
-        # 2. Check system health
-        from app.health.checks import HealthChecker
+        # 2. Verify the system's health endpoints report a status
+        from fastapi.testclient import TestClient
 
-        health_checker = HealthChecker()
+        from main import app
+        from tests.integration.conftest import make_admin_cookie
 
-        with (
-            patch("app.health.checks.get_db_session") as mock_get_db_session,
-            patch("app.health.checks.redis.Redis") as mock_redis,
-            patch("builtins.__import__") as mock_import,
-        ):
-            from contextlib import contextmanager
-
-            mock_db = MagicMock()
-            mock_db.execute.return_value.fetchone.return_value = [1]
-
-            @contextmanager
-            def _cm():
-                yield mock_db
-
-            mock_get_db_session.return_value = _cm()
-
-            # Mock Redis
-            mock_redis_instance = MagicMock()
-            mock_redis_instance.ping.return_value = True
-            mock_redis.return_value = mock_redis_instance
-
-            # Mock external imports
-            mock_import.return_value = MagicMock()
-
-            # Run health checks
-            health_status = await health_checker.run_all_checks()
-
-            assert health_status is not None
-            assert "database" in health_status.get("checks", {})
-            assert "redis" in health_status.get("checks", {})
+        client = TestClient(app)
+        client.cookies.set("admin_session", make_admin_cookie())
+        response = client.get("/health")
+        assert response.status_code in (200, 503)
+        health_status = response.json()
+        assert "checks" in health_status
+        assert "database" in health_status["checks"]
 
         # 3. Verify system logs were created
         final_logs = system_log_repo.get_logs_count(db_session)

@@ -4,30 +4,18 @@ import uuid
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+import app.state as app_state
 from app.api.dashboard import router as dashboard_router
 from app.api.health import router as health_router
 from app.api.monitoring import router as monitoring_router
-
-try:
-    from app.api.web import router as web_router
-except ImportError:
-    from fastapi import APIRouter
-
-    web_router = APIRouter(prefix="/admin", tags=["web-admin"])
-
-    @web_router.get("/health")
-    async def fallback_health():
-        return {"status": "degraded", "message": "Web router import failed"}
-
-
-import app.state as app_state
+from app.api.web import router as web_router
 from app.api.whatsapp_webhooks import router as whatsapp_webhooks_router
-from app.core.async_processor import task_processor
 from app.core.metrics import metrics_collector
 from app.core.tracing import set_trace_context
 from app.database.connection import get_engine, optimize_database
@@ -57,17 +45,6 @@ async def lifespan(app: FastAPI):
         logger.info("Optimizing database...")
         optimize_database()
 
-        logger.info("Starting async task processor...")
-        try:
-            task_processor.start()
-        except Exception as e:
-            logger.error(f"Failed to start async task processor: {e}")
-            if not settings.DEBUG:
-                raise
-            logger.warning(
-                "Continuing without async task processor in development mode"
-            )
-
         logger.info("Starting metrics server...")
         metrics_collector.start_metrics_server(port=9090)
 
@@ -89,11 +66,6 @@ async def lifespan(app: FastAPI):
                 await scheduler_task
             except asyncio.CancelledError:
                 logger.info("Scheduler task cancelled successfully")
-        if task_processor:
-            try:
-                task_processor.stop()
-            except Exception as e:
-                logger.error(f"Error stopping async task processor: {e}")
         try:
             get_engine().dispose()
             logger.info("Database engine disposed")
@@ -126,7 +98,12 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     logger.warning(f"Validation error on {request.method} {request.url.path}: {exc}")
     return JSONResponse(
         status_code=422,
-        content={"detail": "Validation error", "errors": exc.errors()},
+        content={
+            "detail": "Validation error",
+            # exc.errors() can embed raw request bytes - jsonable_encoder
+            # makes them safe to serialize.
+            "errors": jsonable_encoder(exc.errors()),
+        },
     )
 
 

@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta
 
 import pytest
+
+pytestmark = pytest.mark.integration
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 

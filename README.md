@@ -24,7 +24,6 @@ WhatsApp ──▶ Node.js Bridge (Baileys) ──▶ FastAPI Backend ──▶ 
 - **Scheduled digests** with configurable intervals (daily, custom hours)
 - **Admin web panel** for user management, chat configuration, and system monitoring
 - **Health monitoring** with database, cache, OpenAI, Telegram, and WhatsApp bridge checks
-- **Background task processing** with async queue and priority levels
 - **Rate limiting**, circuit breaker, and request tracing
 - **Redis caching** with multi-layer (memory + Redis) strategy
 - **Automated data cleanup** for messages, digests, and system logs
@@ -34,7 +33,7 @@ WhatsApp ──▶ Node.js Bridge (Baileys) ──▶ FastAPI Backend ──▶ 
 | Layer | Technology |
 |---|---|
 | Backend | Python 3.11+, FastAPI, SQLAlchemy 2.0, Alembic |
-| WhatsApp Bridge | Node.js 18+, Express, @whiskeysockets/baileys |
+| WhatsApp Bridge | Node.js 20+, Express, @whiskeysockets/baileys |
 | Database | PostgreSQL 16, Redis 7 |
 | AI | OpenAI API (GPT-4o-mini) |
 | Delivery | python-telegram-bot, WhatsApp Business API |
@@ -79,6 +78,7 @@ SECRET_KEY=your-secret-key
 ADMIN_PASSWORD=your-admin-password
 OPENAI_API_KEY=sk-...
 TELEGRAM_BOT_TOKEN=your-bot-token
+BRIDGE_WEBHOOK_SECRET=shared-secret-with-bridge
 ```
 
 ### Optional
@@ -112,9 +112,9 @@ app/
   whatsapp/      # WhatsApp service (bridge + official API)
 whatsapp_bridge/ # Node.js Express server with Baileys
 tests/
-  unit/          # 537 unit tests (mocked dependencies, SQLite)
+  unit/          # ~640 unit tests (mocked dependencies, SQLite)
   integration/   # Workflow integration tests
-  e2e/           # End-to-end tests (real DB, mocked external services)
+  e2e/           # End-to-end tests (SQLite fixtures, mocked external services)
 config/          # Settings and logging configuration
 web/templates/   # Jinja2 HTML templates for admin panel
 ```
@@ -125,7 +125,7 @@ web/templates/   # Jinja2 HTML templates for admin panel
 # Unit tests (fast, no external deps)
 pytest tests/unit/ -v -m "not integration"
 
-# Integration + E2E tests (requires PostgreSQL + Redis)
+# Integration + E2E tests (SQLite-backed fixtures, mocked externals)
 pytest tests/ -v -m "integration or e2e"
 
 # Full suite with coverage
@@ -150,12 +150,13 @@ Checks: **Black** (formatting), **Ruff** (linting), **mypy** (type checking), **
 | Endpoint | Description |
 |---|---|
 | `GET /health` | Comprehensive health check (DB, cache, OpenAI, Telegram, WhatsApp) |
+| `GET /` | Admin dashboard (after `/admin/login`) |
 | `GET /admin/login` | Admin login page |
 | `GET /admin/users` | User management panel |
-| `GET /admin/dashboard` | System dashboard with metrics |
+| `GET /metrics` | System metrics (admin session required) |
 | `POST /webhook/whatsapp/message` | WhatsApp message webhook |
 | `POST /webhook/whatsapp/connected` | WhatsApp connection webhook |
-| `GET /docs` | OpenAPI documentation |
+| `GET /docs` | OpenAPI documentation (only when `DEBUG=true`) |
 
 ## Deployment
 

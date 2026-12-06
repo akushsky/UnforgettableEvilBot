@@ -3,6 +3,8 @@ from datetime import UTC, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+
+pytestmark = pytest.mark.integration
 from telegram.error import TelegramError
 
 from app.core.repository_factory import repository_factory
@@ -157,9 +159,12 @@ class TestOpenAIServiceIntegration:
                 message.content, f"Chat: {message.chat_id}, Sender: {message.sender}"
             )
 
-            # Should handle error gracefully (service returns average 3)
+            # Unscored on failure: UNSCORED_IMPORTANCE keeps the provisional
+            # score so the message stays out of the digest.
+            from app.openai_service.service import UNSCORED_IMPORTANCE
+
             assert isinstance(result, int)
-            assert result == 3
+            assert result == UNSCORED_IMPORTANCE
 
             # Verify error was recorded in database
             metrics_repo = repository_factory.get_openai_metrics_repository()
@@ -193,9 +198,11 @@ class TestOpenAIServiceIntegration:
                 message.content, f"Chat: {message.chat_id}, Sender: {message.sender}"
             )
 
-            # Should handle rate limiting gracefully (service returns average 3)
+            # Rate-limited calls return UNSCORED_IMPORTANCE, not a fake score
+            from app.openai_service.service import UNSCORED_IMPORTANCE
+
             assert isinstance(result, int)
-            assert result == 3
+            assert result == UNSCORED_IMPORTANCE
 
             # Verify rate limit was recorded
             metrics_repo = repository_factory.get_openai_metrics_repository()

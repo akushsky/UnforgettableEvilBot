@@ -3,6 +3,8 @@ from unittest.mock import patch
 
 import pytest
 
+pytestmark = pytest.mark.integration
+
 from app.models.database import DigestLog, WhatsAppMessage
 from main import app
 
@@ -23,8 +25,11 @@ class TestHealthCheckEndpoint:
             finally:
                 pass
 
+        from tests.integration.conftest import make_admin_cookie
+
         app.dependency_overrides[get_db] = _override_get_db
         client = TestClient(app)
+        client.cookies.set("admin_session", make_admin_cookie())
         yield client
         app.dependency_overrides.clear()
 
@@ -211,7 +216,6 @@ class TestHealthCheckEndpoint:
 
         expected_components = [
             "scheduler",
-            "async_processor",
             "metrics",
             "tracing",
             "alerts",
@@ -343,8 +347,11 @@ class TestMetricsEndpoint:
             finally:
                 pass
 
+        from tests.integration.conftest import make_admin_cookie
+
         app.dependency_overrides[get_db] = _override_get_db
         client = TestClient(app)
+        client.cookies.set("admin_session", make_admin_cookie())
         yield client
         app.dependency_overrides.clear()
 
@@ -550,7 +557,6 @@ class TestMetricsEndpoint:
         expected_components = [
             "scheduler",
             "metrics",
-            "async_processor",
             "tracing",
             "alerts",
         ]
@@ -677,8 +683,11 @@ class TestHealthAndMetricsIntegration:
             finally:
                 pass
 
+        from tests.integration.conftest import make_admin_cookie
+
         app.dependency_overrides[get_db] = _override_get_db
         client = TestClient(app)
+        client.cookies.set("admin_session", make_admin_cookie())
         yield client
         app.dependency_overrides.clear()
 

@@ -1,5 +1,7 @@
+import hashlib
 import hmac
 import secrets
+import time
 
 from fastapi import HTTPException, Request, Response, status
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -13,23 +15,56 @@ logger = get_logger(__name__)
 # Templates for admin login
 templates = Jinja2Templates(directory="web/templates")
 
-# Session storage (in-memory only)
-admin_sessions = set()
+# Stateless signed-cookie sessions: "<session_id>.<expires_at>.<hmac_sha256>".
+# They survive restarts and work under multiple workers; logout keeps a small
+# in-memory revocation set for the lifetime of the process.
+ADMIN_SESSION_TTL_SECONDS = 8 * 60 * 60
+_revoked_sessions: set[str] = set()
+
+
+def _session_signature(session_id: str, expires_at: str) -> str:
+    payload = f"{session_id}.{expires_at}"
+    return hmac.new(
+        settings.SECRET_KEY.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+
+
+def _parse_session_cookie(value: str | None) -> str | None:
+    """Return the session id if the cookie carries a valid unexpired signature."""
+    if not value:
+        return None
+    try:
+        session_id, expires_at, signature = value.rsplit(".", 2)
+        expires_ts = int(expires_at)
+    except (ValueError, AttributeError):
+        return None
+    expected = _session_signature(session_id, expires_at)
+    if not hmac.compare_digest(signature, expected):
+        return None
+    if expires_ts <= int(time.time()):
+        return None
+    if session_id in _revoked_sessions:
+        return None
+    return session_id
 
 
 def create_admin_session(request: Request) -> str:
-    """Create a new admin session with a cryptographically random identifier"""
+    """Create a signed admin session cookie value.
+
+    The returned string is self-verifying: a random session id, an expiry
+    timestamp and an HMAC-SHA256 signature over both, keyed by SECRET_KEY.
+    """
     session_id = secrets.token_urlsafe(32)
-    admin_sessions.add(session_id)
+    expires_at = str(int(time.time()) + ADMIN_SESSION_TTL_SECONDS)
+    signature = _session_signature(session_id, expires_at)
     client_host = request.client.host if request.client else "unknown"
     logger.info(f"Admin session created for {client_host}")
-    return session_id
+    return f"{session_id}.{expires_at}.{signature}"
 
 
 def is_admin_authenticated(request: Request) -> bool:
     """Check if admin is authenticated"""
-    session_id = request.cookies.get("admin_session")
-    return bool(session_id and session_id in admin_sessions)
+    return _parse_session_cookie(request.cookies.get("admin_session")) is not None
 
 
 def require_admin_auth(request: Request) -> bool:
@@ -80,11 +115,15 @@ def get_admin_login_page_with_error(request: Request, error: str) -> HTMLRespons
 
 
 def logout_admin(request: Request) -> Response:
-    """Logout admin by removing session"""
-    session_id = request.cookies.get("admin_session")
-    if session_id and session_id in admin_sessions:
-        admin_sessions.remove(session_id)
-        logger.info("Admin session removed")
+    """Logout admin by revoking the session and clearing the cookie"""
+    value = request.cookies.get("admin_session")
+    if value:
+        try:
+            session_id = value.rsplit(".", 2)[0]
+        except (ValueError, AttributeError):
+            session_id = value
+        _revoked_sessions.add(session_id)
+        logger.info("Admin session revoked")
 
     response = RedirectResponse(url="/admin/login", status_code=303)
     response.delete_cookie("admin_session")

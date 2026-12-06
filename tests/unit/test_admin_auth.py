@@ -1,10 +1,11 @@
+import time
 from unittest.mock import Mock, patch
 
 import pytest
 from fastapi import HTTPException
 
 from app.auth.admin_auth import (
-    admin_sessions,
+    _revoked_sessions,
     create_admin_session,
     is_admin_authenticated,
     logout_admin,
@@ -16,11 +17,8 @@ from config.settings import settings
 
 class TestAdminAuth:
     def setup_method(self):
-        """Setup for each test"""
-        # Clear admin sessions before each test
-        from app.auth.admin_auth import admin_sessions
-
-        admin_sessions.clear()
+        """Reset session revocations before each test"""
+        _revoked_sessions.clear()
 
     def test_verify_admin_password_correct(self):
         """Test admin password verification with correct password"""
@@ -63,44 +61,46 @@ class TestAdminAuth:
             assert verify_admin_password("parol") is False
 
     def test_create_admin_session(self):
-        """Test admin session creation uses a random opaque identifier"""
+        """The cookie value is an opaque signed session token"""
         mock_request = Mock()
         mock_request.client.host = "127.0.0.1"
 
-        session_id = create_admin_session(mock_request)
+        session_cookie = create_admin_session(mock_request)
 
-        assert session_id in admin_sessions
-        # token_urlsafe(32) yields 43 url-safe characters
+        session_id, expires_at, signature = session_cookie.rsplit(".", 2)
         assert len(session_id) >= 43
-        assert "admin_" not in session_id
-        assert "127.0.0.1" not in session_id
+        assert int(expires_at) > int(time.time())
+        assert len(signature) == 64
+        assert "admin_" not in session_cookie
+        assert "127.0.0.1" not in session_cookie
 
     def test_create_admin_session_ids_are_unique(self):
         """Test that repeated sessions from the same client are not guessable"""
         mock_request = Mock()
         mock_request.client.host = "127.0.0.1"
 
-        session_ids = {create_admin_session(mock_request) for _ in range(10)}
+        session_ids = {
+            create_admin_session(mock_request).rsplit(".", 2)[0] for _ in range(10)
+        }
 
         assert len(session_ids) == 10
-        assert session_ids <= admin_sessions
 
     def test_create_admin_session_without_client(self):
         """Test session creation when the request has no client info"""
         mock_request = Mock()
         mock_request.client = None
 
-        session_id = create_admin_session(mock_request)
+        session_cookie = create_admin_session(mock_request)
 
-        assert session_id in admin_sessions
+        assert session_cookie.rsplit(".", 2)[0]
 
     def test_is_admin_authenticated_with_valid_session(self):
         """Test admin authentication with valid session"""
         mock_request = Mock()
         mock_request.client.host = "127.0.0.1"
 
-        session_id = create_admin_session(mock_request)
-        mock_request.cookies = {"admin_session": session_id}
+        session_cookie = create_admin_session(mock_request)
+        mock_request.cookies = {"admin_session": session_cookie}
 
         assert is_admin_authenticated(mock_request) is True
 
@@ -118,13 +118,44 @@ class TestAdminAuth:
 
         assert is_admin_authenticated(mock_request) is False
 
+    def test_is_admin_authenticated_tampered_signature(self):
+        """A cookie with a forged session id must be rejected"""
+        mock_request = Mock()
+        session_cookie = create_admin_session(mock_request)
+        session_id, expires_at, _ = session_cookie.rsplit(".", 2)
+        mock_request.cookies = {
+            "admin_session": f"{session_id}.{expires_at}.{'0' * 64}"
+        }
+
+        assert is_admin_authenticated(mock_request) is False
+
+    def test_is_admin_authenticated_tampered_expiry(self):
+        """Extending the expiry invalidates the signature"""
+        mock_request = Mock()
+        session_cookie = create_admin_session(mock_request)
+        session_id, _, signature = session_cookie.rsplit(".", 2)
+        forged = f"{session_id}.{int(time.time()) + 10_000_000}.{signature}"
+        mock_request.cookies = {"admin_session": forged}
+
+        assert is_admin_authenticated(mock_request) is False
+
+    def test_is_admin_authenticated_expired(self):
+        """A correctly signed but expired cookie is rejected"""
+        mock_request = Mock()
+        with patch("app.auth.admin_auth.time") as mock_time:
+            mock_time.time.return_value = time.time() - 9 * 60 * 60
+            session_cookie = create_admin_session(mock_request)
+        mock_request.cookies = {"admin_session": session_cookie}
+
+        assert is_admin_authenticated(mock_request) is False
+
     def test_require_admin_auth_authenticated(self):
         """Test require admin auth when authenticated"""
         mock_request = Mock()
         mock_request.client.host = "127.0.0.1"
 
-        session_id = create_admin_session(mock_request)
-        mock_request.cookies = {"admin_session": session_id}
+        session_cookie = create_admin_session(mock_request)
+        mock_request.cookies = {"admin_session": session_cookie}
 
         # Should not raise exception
         assert require_admin_auth(mock_request) is True
@@ -153,22 +184,18 @@ class TestAdminAuth:
         assert require_admin_auth(mock_request) is True
 
     def test_logout_admin(self):
-        """Test admin logout"""
+        """Test admin logout revokes the session"""
         mock_request = Mock()
         mock_request.client.host = "127.0.0.1"
 
-        # Create a session first
-        session_id = create_admin_session(mock_request)
-        mock_request.cookies = {"admin_session": session_id}
+        session_cookie = create_admin_session(mock_request)
+        mock_request.cookies = {"admin_session": session_cookie}
 
-        # Verify session exists
-        assert session_id in admin_sessions
+        assert is_admin_authenticated(mock_request) is True
 
-        # Logout
         response = logout_admin(mock_request)
 
-        # Verify session is removed
-        assert session_id not in admin_sessions
+        assert is_admin_authenticated(mock_request) is False
         assert response.status_code == 303
         assert response.headers["location"] == "/admin/login"
 

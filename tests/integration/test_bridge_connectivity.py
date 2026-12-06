@@ -1,6 +1,8 @@
 from unittest.mock import Mock, patch
 
 import pytest
+
+pytestmark = pytest.mark.integration
 from fastapi.testclient import TestClient
 
 from main import app
@@ -13,7 +15,12 @@ class TestBridgeConnectivity:
     @pytest.fixture
     def client(self):
         """Create test client for the main app"""
-        return TestClient(app)
+        from tests.integration.conftest import bridge_secret, make_admin_cookie
+
+        client = TestClient(app)
+        client.headers["X-Bridge-Secret"] = bridge_secret()
+        client.cookies.set("admin_session", make_admin_cookie())
+        return client
 
     @pytest.fixture
     def test_db(self, db_session):

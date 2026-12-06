@@ -92,7 +92,9 @@ DATABASE_URL=postgresql://whatsapp_digest:secure_password@localhost/whatsapp_dig
 
 # Security
 SECRET_KEY=your-super-secret-key-here-change-it
-JWT_SECRET_KEY=another-secret-key-for-jwt
+ADMIN_PASSWORD=your-admin-password
+# Shared secret between the bridge and the backend (required outside DEBUG)
+BRIDGE_WEBHOOK_SECRET=shared-secret-with-bridge
 
 # OpenAI
 OPENAI_API_KEY=your-openai-api-key
@@ -105,14 +107,10 @@ WHATSAPP_SESSION_PATH=/opt/whatsapp-digest/sessions
 
 # Redis (optional)
 REDIS_URL=redis://localhost:6379/0
+REDIS_ENABLED=true
 
 # Logs
 LOG_LEVEL=INFO
-LOG_FILE_PATH=/var/log/whatsapp-digest/app.log
-
-# Performance
-MAX_WORKERS=4
-CACHE_TTL_DEFAULT=300
 ```
 
 ---
@@ -121,8 +119,8 @@ CACHE_TTL_DEFAULT=300
 
 ### 1. Cloning the Repository
 ```bash
-git clone https://github.com/whatsapp-digest/bot.git
-cd whatsapp-digest-bot
+git clone https://github.com/akushsky/UnforgettableEvilBot.git
+cd UnforgettableEvilBot
 ```
 
 ### 2. Creating a Virtual Environment
@@ -147,9 +145,6 @@ alembic init alembic
 
 # Apply migrations
 alembic upgrade head
-
-# Or create tables directly
-python setup_database.py
 ```
 
 ### 5. Running the Application
@@ -188,54 +183,16 @@ docker run -d \
 # Run all services
 docker-compose up -d
 
-# Only the main application
-docker-compose up -d app
-
-# With PostgreSQL and Redis
+# Development (publishes Postgres/Redis on the host for local tooling)
 docker-compose -f docker-compose.yml -f docker-compose.dev.yml up -d
 ```
 
 ### 3. docker-compose.yml Configuration
-```yaml
-version: '3.8'
 
-services:
-  app:
-    build: .
-    ports:
-      - "9876:9876"
-    environment:
-      - DATABASE_URL=postgresql://postgres:password@db:5432/whatsapp_digest
-      - REDIS_URL=redis://redis:6379/0
-    depends_on:
-      - db
-      - redis
-    volumes:
-      - ./logs:/app/logs
-      - ./whatsapp_sessions:/app/whatsapp_sessions
-
-  db:
-    image: postgres:16
-    environment:
-      POSTGRES_DB: whatsapp_digest
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: password
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    ports:
-      - "5432:5432"
-
-  redis:
-    image: redis:7-alpine
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis_data:/data
-
-volumes:
-  postgres_data:
-  redis_data:
-```
+See `docker-compose.yml` in the repo. Key points: the `whatsapp-digest`
+service publishes only port `9876`; `postgres` and `redis` are internal to
+`whatsapp-network` (not published on the host); `./whatsapp_sessions` and
+`./logs` are bind-mounted.
 
 ---
 
@@ -273,7 +230,9 @@ User=whatsapp-digest
 Group=whatsapp-digest
 WorkingDirectory=/opt/whatsapp-digest
 Environment=PATH=/opt/whatsapp-digest/.venv/bin
-ExecStart=/opt/whatsapp-digest/.venv/bin/uvicorn main:app --host 0.0.0.0 --port 9876 --workers 4
+# One worker only: the digest scheduler, rate limiter and cache live in
+# process memory - multiple workers would fire duplicate digests.
+ExecStart=/opt/whatsapp-digest/.venv/bin/uvicorn main:app --host 0.0.0.0 --port 9876 --workers 1
 ExecReload=/bin/kill -HUP $MAINPID
 KillMode=mixed
 TimeoutStopSec=5
@@ -412,9 +371,14 @@ scrape_configs:
 
 ### 2. Logrotate Configuration
 
+The app writes rotating logs to `logs/` under its working directory
+(`app.json`, `errors.log`, `performance.log`); uvicorn stdout is also
+captured by journald. Logrotate is only needed if you redirect stdout to a
+file:
+
 Create `/etc/logrotate.d/whatsapp-digest`:
 ```
-/var/log/whatsapp-digest/*.log {
+/opt/whatsapp-digest/logs/*.log {
     daily
     missingok
     rotate 14
@@ -550,8 +514,8 @@ curl http://localhost:9876/metrics
 
 ## 📞 Support
 
-- **Documentation**: [GitHub Wiki](https://github.com/whatsapp-digest/bot/wiki)
-- **Issues**: [GitHub Issues](https://github.com/whatsapp-digest/bot/issues)
+- **Documentation**: [GitHub Wiki](https://github.com/akushsky/UnforgettableEvilBot/wiki)
+- **Issues**: [GitHub Issues](https://github.com/akushsky/UnforgettableEvilBot/issues)
 - **Email**: team@whatsappdigest.com
 
 ---

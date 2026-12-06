@@ -15,6 +15,14 @@ def _mock_db_cm(mock_db):
     return _cm
 
 
+def _patch_db(mock_db):
+    """Patch get_db_session so every phase session yields mock_db."""
+    return patch(
+        "app.scheduler.digest_scheduler.get_db_session",
+        side_effect=lambda: _mock_db_cm(mock_db)(),
+    )
+
+
 def _make_scheduler():
     """Create a DigestScheduler with mock services to avoid DI calls."""
     return DigestScheduler(
@@ -202,8 +210,14 @@ class TestDigestScheduler:
         mock_user_repo.get_active_users_with_preferences.return_value = mock_users
         mock_repo_factory.get_user_repository.return_value = mock_user_repo
 
-        with patch.object(self.scheduler, "should_create_digest", return_value=False):
+        with (
+            patch.object(self.scheduler, "should_create_digest", return_value=False),
+            patch.object(
+                self.scheduler, "_retry_unanalyzed_messages", new=AsyncMock()
+            ) as mock_retry,
+        ):
             await self.scheduler.process_all_users()
+            mock_retry.assert_awaited_once()
 
     @patch("app.scheduler.digest_scheduler.repository_factory")
     @patch("app.scheduler.digest_scheduler.get_db_session")
@@ -224,6 +238,7 @@ class TestDigestScheduler:
             patch.object(
                 self.scheduler, "create_and_send_digest"
             ) as mock_create_digest,
+            patch.object(self.scheduler, "_retry_unanalyzed_messages", new=AsyncMock()),
         ):
             await self.scheduler.process_all_users()
 
@@ -234,12 +249,12 @@ class TestDigestScheduler:
     async def test_process_all_users_with_error(
         self, mock_get_db_session, mock_repo_factory
     ):
-        """Test processing users with error handling -- session is rolled back"""
+        """A failed digest is recorded and does not abort the user loop"""
         mock_db = Mock()
         mock_get_db_session.return_value = _mock_db_cm(mock_db)()
 
         mock_user_repo = Mock()
-        mock_users = [Mock(username="test_user")]
+        mock_users = [Mock(username="test_user"), Mock(username="test_user_2")]
         mock_user_repo.get_active_users_with_preferences.return_value = mock_users
         mock_repo_factory.get_user_repository.return_value = mock_user_repo
 
@@ -249,12 +264,40 @@ class TestDigestScheduler:
                 self.scheduler,
                 "create_and_send_digest",
                 side_effect=Exception("Digest error"),
+            ) as mock_create_digest,
+            patch.object(self.scheduler, "_retry_unanalyzed_messages", new=AsyncMock()),
+        ):
+            await self.scheduler.process_all_users()
+            assert mock_create_digest.call_count == 2
+            assert self.scheduler.last_error == "Digest error"
+            assert self.scheduler.last_error_time is not None
+            assert self.scheduler.last_digest_run is not None
+
+    @patch("app.scheduler.digest_scheduler.repository_factory")
+    @patch("app.scheduler.digest_scheduler.get_db_session")
+    async def test_process_all_users_check_error_rolls_back(
+        self, mock_get_db_session, mock_repo_factory
+    ):
+        """A failure inside the listing session still rolls that session back"""
+        mock_db = Mock()
+        mock_get_db_session.return_value = _mock_db_cm(mock_db)()
+
+        mock_user_repo = Mock()
+        mock_users = [Mock(username="test_user")]
+        mock_user_repo.get_active_users_with_preferences.return_value = mock_users
+        mock_repo_factory.get_user_repository.return_value = mock_user_repo
+
+        with (
+            patch.object(
+                self.scheduler,
+                "should_create_digest",
+                side_effect=Exception("check failed"),
             ),
+            patch.object(self.scheduler, "_retry_unanalyzed_messages", new=AsyncMock()),
         ):
             await self.scheduler.process_all_users()
             mock_db.rollback.assert_called_once()
-            assert self.scheduler.last_error == "Digest error"
-            assert self.scheduler.last_error_time is not None
+            assert self.scheduler.last_error == "check failed"
 
     @patch("app.scheduler.digest_scheduler.repository_factory")
     async def test_should_create_digest(self, mock_repo_factory):
@@ -310,7 +353,8 @@ class TestDigestScheduler:
         mock_chat_repo.get_active_chats_for_user.return_value = []
         mock_repo_factory.get_monitored_chat_repository.return_value = mock_chat_repo
 
-        result = await self.scheduler.create_and_send_digest(mock_user, mock_db)
+        with _patch_db(mock_db):
+            result = await self.scheduler.create_and_send_digest(mock_user)
 
         assert result.outcome == "skipped"
         # Should return early without creating digest
@@ -365,7 +409,8 @@ class TestDigestScheduler:
         mock_digest_repo = Mock()
         mock_repo_factory.get_digest_log_repository.return_value = mock_digest_repo
 
-        result = await self.scheduler.create_and_send_digest(mock_user, mock_db)
+        with _patch_db(mock_db):
+            result = await self.scheduler.create_and_send_digest(mock_user)
 
         assert result.outcome == "sent"
         assert result.telegram_sent is True
@@ -408,7 +453,8 @@ class TestDigestScheduler:
             mock_message_repo
         )
 
-        result = await self.scheduler.create_and_send_digest(mock_user, mock_db)
+        with _patch_db(mock_db):
+            result = await self.scheduler.create_and_send_digest(mock_user)
 
         assert result.outcome == "skipped"
         # Should return early without creating digest
@@ -438,8 +484,8 @@ class TestDigestScheduler:
 
         import pytest
 
-        with pytest.raises(Exception, match="Database error"):
-            await self.scheduler.create_and_send_digest(mock_user, mock_db)
+        with _patch_db(mock_db), pytest.raises(Exception, match="Database error"):
+            await self.scheduler.create_and_send_digest(mock_user)
 
     @patch("app.scheduler.digest_scheduler.repository_factory")
     @patch("app.scheduler.digest_scheduler.datetime")
@@ -493,10 +539,13 @@ class TestDigestScheduler:
         mock_digest_repo = Mock()
         mock_repo_factory.get_digest_log_repository.return_value = mock_digest_repo
 
-        with patch.object(
-            self.scheduler, "_notify_admin_delivery_failure", new=AsyncMock()
-        ) as mock_notify:
-            result = await self.scheduler.create_and_send_digest(mock_user, mock_db)
+        with (
+            _patch_db(mock_db),
+            patch.object(
+                self.scheduler, "_notify_admin_delivery_failure", new=AsyncMock()
+            ) as mock_notify,
+        ):
+            result = await self.scheduler.create_and_send_digest(mock_user)
 
         assert result.outcome == "failed"
         mock_message_repo.mark_as_processed.assert_not_called()
@@ -548,10 +597,13 @@ class TestDigestScheduler:
         mock_digest_repo = Mock()
         mock_repo_factory.get_digest_log_repository.return_value = mock_digest_repo
 
-        with patch.object(
-            self.scheduler, "_notify_admin_delivery_failure", new=AsyncMock()
-        ) as mock_notify:
-            await self.scheduler.create_and_send_digest(mock_user, mock_db)
+        with (
+            _patch_db(mock_db),
+            patch.object(
+                self.scheduler, "_notify_admin_delivery_failure", new=AsyncMock()
+            ) as mock_notify,
+        ):
+            await self.scheduler.create_and_send_digest(mock_user)
 
         self.scheduler.telegram_service.send_digest.assert_not_called()
         mock_message_repo.mark_as_processed.assert_not_called()
@@ -675,7 +727,8 @@ class TestDigestMinImportanceLevel:
         )
         self.scheduler.telegram_service.send_digest = AsyncMock(return_value=True)
 
-        await self.scheduler.create_and_send_digest(mock_user, mock_db)
+        with _patch_db(mock_db):
+            await self.scheduler.create_and_send_digest(mock_user)
 
         message_repo.get_important_messages_for_digest.assert_called_once_with(
             mock_db, 1, 4
@@ -703,7 +756,8 @@ class TestDigestMinImportanceLevel:
         )
         self.scheduler.telegram_service.send_digest = AsyncMock(return_value=True)
 
-        await self.scheduler.create_and_send_digest(mock_user, mock_db)
+        with _patch_db(mock_db):
+            await self.scheduler.create_and_send_digest(mock_user)
 
         message_repo.get_important_messages_for_digest.assert_called_once_with(
             mock_db, 1, 3
@@ -736,10 +790,13 @@ class TestWhatsAppDigestDelivery:
         )
 
         self.notify = AsyncMock()
-        with patch.object(
-            self.scheduler, "_notify_admin_delivery_failure", new=self.notify
+        with (
+            _patch_db(Mock()),
+            patch.object(
+                self.scheduler, "_notify_admin_delivery_failure", new=self.notify
+            ),
         ):
-            await self.scheduler.create_and_send_digest(_whatsapp_user(), Mock())
+            await self.scheduler.create_and_send_digest(_whatsapp_user())
         return message_repo, digest_repo
 
     @patch("app.scheduler.digest_scheduler.repository_factory")
@@ -789,3 +846,165 @@ class TestWhatsAppDigestDelivery:
 
         message_repo.mark_as_processed.assert_not_called()
         assert digest_repo.create.call_args[0][1]["whatsapp_sent"] is False
+
+
+class TestUnanalyzedRetryDriver:
+    """Bounded retry for messages whose AI analysis never landed."""
+
+    def setup_method(self):
+        self.scheduler = _make_scheduler()
+
+    def _row(self, **overrides):
+        chat = Mock(user_id=42, chat_id="chat-1", chat_name="Chat", chat_type="group")
+        message = Mock(
+            chat=chat,
+            chat_id=7,
+            message_id="msg-1",
+            sender="Sender",
+            content="content",
+            timestamp=datetime(2024, 1, 1, 12, 0, 0),
+            importance_score=3,
+            has_media=False,
+            ai_analyzed=False,
+            processing_attempts=0,
+        )
+        for key, value in overrides.items():
+            setattr(message, key, value)
+        return message
+
+    @patch("app.api.whatsapp_webhooks.analyze_and_save_message", new_callable=AsyncMock)
+    @patch("app.scheduler.digest_scheduler.get_db_session")
+    async def test_retries_unanalyzed_messages(self, mock_get_db_session, mock_analyze):
+        mock_db = Mock()
+        mock_get_db_session.return_value = _mock_db_cm(mock_db)()
+        row = self._row()
+        mock_db.query.return_value.join.return_value.filter.return_value.limit.return_value.all.return_value = [
+            row
+        ]
+
+        await self.scheduler._retry_unanalyzed_messages()
+
+        mock_analyze.assert_awaited_once()
+        webhook, chat_db_id, user_id = mock_analyze.call_args[0]
+        assert webhook.userId == "42"
+        assert webhook.messageId == "msg-1"
+        assert webhook.chatId == "chat-1"
+        assert webhook.importance == 3
+        assert chat_db_id == 7
+        assert user_id == "42"
+
+    @patch("app.api.whatsapp_webhooks.analyze_and_save_message", new_callable=AsyncMock)
+    @patch("app.scheduler.digest_scheduler.get_db_session")
+    async def test_no_pending_rows_no_calls(self, mock_get_db_session, mock_analyze):
+        mock_db = Mock()
+        mock_get_db_session.return_value = _mock_db_cm(mock_db)()
+        mock_db.query.return_value.join.return_value.filter.return_value.limit.return_value.all.return_value = (
+            []
+        )
+
+        await self.scheduler._retry_unanalyzed_messages()
+
+        mock_analyze.assert_not_awaited()
+
+    @patch("app.api.whatsapp_webhooks.analyze_and_save_message", new_callable=AsyncMock)
+    @patch("app.scheduler.digest_scheduler.get_db_session")
+    async def test_failing_retry_does_not_stop_batch(
+        self, mock_get_db_session, mock_analyze
+    ):
+        mock_db = Mock()
+        mock_get_db_session.return_value = _mock_db_cm(mock_db)()
+        rows = [self._row(message_id=f"msg-{i}") for i in range(2)]
+        mock_db.query.return_value.join.return_value.filter.return_value.limit.return_value.all.return_value = (
+            rows
+        )
+        mock_analyze.side_effect = [Exception("boom"), None]
+
+        await self.scheduler._retry_unanalyzed_messages()
+
+        assert mock_analyze.await_count == 2
+
+    @patch("app.scheduler.digest_scheduler.get_db_session")
+    async def test_database_error_never_raises(self, mock_get_db_session):
+        mock_db = Mock()
+        mock_get_db_session.return_value = _mock_db_cm(mock_db)()
+        mock_db.query.side_effect = Exception("db down")
+
+        await self.scheduler._retry_unanalyzed_messages()
+
+    @patch("app.api.whatsapp_webhooks.analyze_and_save_message", new_callable=AsyncMock)
+    @patch("app.scheduler.digest_scheduler.get_db_session")
+    async def test_retry_session_closed_before_ai_call(
+        self, mock_get_db_session, mock_analyze
+    ):
+        """The AI call happens after the fetch session exits, not inside it"""
+        entered = []
+        exited = []
+        fetch_db = Mock()
+        row = self._row()
+
+        @contextmanager
+        def _cm_for(db):
+            entered.append(db)
+            try:
+                yield db
+            finally:
+                exited.append(db)
+
+        mock_get_db_session.side_effect = lambda: _cm_for(fetch_db)
+        fetch_db.query.return_value.join.return_value.filter.return_value.limit.return_value.all.return_value = [
+            row
+        ]
+
+        await self.scheduler._retry_unanalyzed_messages()
+
+        assert exited == [fetch_db]
+        mock_analyze.assert_awaited_once()
+
+
+class TestDigestSessionBoundaries:
+    """create_and_send_digest must not hold one session across the AI call"""
+
+    def setup_method(self):
+        self.scheduler = _make_scheduler()
+
+    @patch("app.scheduler.digest_scheduler.repository_factory")
+    @patch("app.scheduler.digest_scheduler.get_db_session")
+    async def test_read_and_write_use_separate_sessions(
+        self, mock_get_db_session, mock_repo_factory
+    ):
+        message_repo, digest_repo = _digest_repos(mock_repo_factory)
+
+        sessions = []
+
+        @contextmanager
+        def _cm():
+            db = Mock(name=f"session-{len(sessions)}")
+            sessions.append(db)
+            yield db
+
+        mock_get_db_session.side_effect = lambda: _cm()
+
+        self.scheduler.openai_service.create_digest_by_chats = AsyncMock(
+            return_value="digest"
+        )
+        self.scheduler.telegram_service.send_digest = AsyncMock(return_value=True)
+
+        result = await self.scheduler.create_and_send_digest(
+            Mock(
+                username="u",
+                id=1,
+                digest_preference=None,
+                telegram_channel_id="123",
+            )
+        )
+
+        assert result.outcome == "sent"
+        # One session for reads, one for the mark-as-processed + digest_log write
+        assert len(sessions) == 2
+        read_db, write_db = sessions
+        message_repo.mark_as_processed.assert_called_once_with(write_db, [7])
+        digest_repo.create.assert_called_once()
+        assert digest_repo.create.call_args[0][0] is write_db
+        message_repo.get_important_messages_for_digest.assert_called_once_with(
+            read_db, 1, 3
+        )

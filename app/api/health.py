@@ -1,4 +1,5 @@
 import time
+from datetime import UTC, datetime, timedelta
 
 import psutil
 from fastapi import APIRouter
@@ -6,7 +7,6 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.core.alerts import AlertSeverity, alert_manager, check_system_health
-from app.core.async_processor import task_processor
 from app.core.cache import cache_manager
 from app.core.metrics import metrics_collector
 from app.core.openai_monitoring import openai_monitor
@@ -193,18 +193,6 @@ async def health_check():
             "next_run": (scheduler.get_next_run_time() if scheduler_healthy else None),
         }
 
-        async_processor_running = task_processor and getattr(
-            task_processor, "running", False
-        )
-        components["async_processor"] = {
-            "status": "healthy" if async_processor_running else "disabled",
-            "running": async_processor_running,
-            "queue_size": (
-                getattr(task_processor, "queue_size", 0)
-                if async_processor_running
-                else 0
-            ),
-        }
         components["metrics"] = {
             "status": "healthy" if metrics_collector else "disabled",
             "active": bool(metrics_collector),
@@ -237,19 +225,24 @@ async def health_check():
 
         try:
             with get_db_session() as db:
+                # Bind the cutoff in Python so the query runs on both
+                # Postgres and SQLite.
+                cutoff_1h = datetime.now(UTC) - timedelta(hours=1)
                 recent_messages = (
                     db.execute(
                         text(
-                            "SELECT COUNT(*) FROM whatsapp_messages WHERE created_at >= NOW() - INTERVAL '1 hour'"
-                        )
+                            "SELECT COUNT(*) FROM whatsapp_messages WHERE created_at >= :cutoff"
+                        ),
+                        {"cutoff": cutoff_1h},
                     ).scalar()
                     or 0
                 )
                 recent_digests = (
                     db.execute(
                         text(
-                            "SELECT COUNT(*) FROM digest_logs WHERE created_at >= NOW() - INTERVAL '1 hour'"
-                        )
+                            "SELECT COUNT(*) FROM digest_logs WHERE created_at >= :cutoff"
+                        ),
+                        {"cutoff": cutoff_1h},
                     ).scalar()
                     or 0
                 )

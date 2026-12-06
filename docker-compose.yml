@@ -10,8 +10,7 @@ services:
       - POSTGRES_DB=unforgettable_evil_bot
       - POSTGRES_USER=postgres
       - POSTGRES_PASSWORD=postgres
-    ports:
-      - "5432:5432"
+    # Not published on the host - only reachable inside whatsapp-network.
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -27,8 +26,7 @@ services:
     image: redis:7-alpine
     container_name: whatsapp-digest-redis
     restart: unless-stopped
-    ports:
-      - "6379:6379"
+    # Not published on the host - only reachable inside whatsapp-network.
     volumes:
       - redis-data:/data
     healthcheck:

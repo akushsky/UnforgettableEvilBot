@@ -6,10 +6,15 @@ import json
 import logging
 import logging.handlers
 import sys
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 
 from .settings import settings
+
+# Per-request log context. ContextVar so concurrent requests/tasks never
+# overwrite each other (the previous plain dict did).
+_request_context: ContextVar[dict | None] = ContextVar("request_context", default=None)
 
 
 class StructuredFormatter(logging.Formatter):
@@ -86,48 +91,37 @@ class HumanReadableFormatter(logging.Formatter):
 class RequestContextFilter(logging.Filter):
     """Filter for adding request context to logs"""
 
-    def __init__(self):
-        """Initialize the filter."""
-        super().__init__()
-        self.request_context = {}
-
     def filter(self, record: logging.LogRecord) -> bool:
         """Add request context to log record"""
-        for key, value in self.request_context.items():
+        for key, value in (_request_context.get() or {}).items():
             setattr(record, key, value)
         return True
 
     def set_context(self, **kwargs):
         """Set context for current request"""
-        self.request_context.update(kwargs)
+        _request_context.set({**(_request_context.get() or {}), **kwargs})
 
     def clear_context(self):
         """Clear context"""
-        self.request_context.clear()
+        _request_context.set({})
 
 
 class PerformanceFilter(logging.Filter):
-    """Filter for performance logging"""
+    """Selective filter guarding the dedicated performance log.
+
+    Only performance-relevant records pass: slow operations (>100ms),
+    errors, and explicitly instrumented operations.
+    """
+
+    _PERF_OPERATIONS = {"database_query", "api_call", "cache_operation"}
 
     def filter(self, record: logging.LogRecord) -> bool:
         """Filter records by performance"""
-        # Log all operations longer than 100ms
-        if hasattr(record, "duration") and record.duration > 100:
+        if getattr(record, "duration", 0) > 100:
             return True
-
-        # Log all errors
         if record.levelno >= logging.ERROR:
             return True
-
-        # Log important operations
-        if hasattr(record, "operation") and record.operation in [
-            "database_query",
-            "api_call",
-            "cache_operation",
-        ]:
-            return True
-
-        return True
+        return getattr(record, "operation", None) in self._PERF_OPERATIONS
 
 
 def setup_logging():
@@ -152,7 +146,6 @@ def setup_logging():
     console_handler.setLevel(logging.INFO)
     console_handler.setFormatter(HumanReadableFormatter())
     console_handler.addFilter(request_filter)
-    console_handler.addFilter(performance_filter)
     root_logger.addHandler(console_handler)
 
     # JSON logs file handler

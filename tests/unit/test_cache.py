@@ -250,9 +250,9 @@ class TestCacheManager:
         assert "user:1" not in self.cache_manager._memory_cache_ttl
 
     def test_clear_redis_and_memory(self):
-        """Test clearing both Redis and memory cache"""
+        """Test clearing both Redis and memory cache via SCAN"""
         mock_redis_client = Mock()
-        mock_redis_client.keys.return_value = [b"user:1", b"user:2"]
+        mock_redis_client.scan_iter.return_value = iter([b"user:1", b"user:2"])
         self.cache_manager._redis_client = mock_redis_client
         self.cache_manager._memory_cache["user:1"] = "value1"
 
@@ -260,13 +260,14 @@ class TestCacheManager:
 
         assert result
         assert "user:1" not in self.cache_manager._memory_cache
-        mock_redis_client.keys.assert_called_once_with("user:*")
+        mock_redis_client.scan_iter.assert_called_once_with(match="user:*", count=500)
+        mock_redis_client.keys.assert_not_called()
         mock_redis_client.delete.assert_called_once_with(b"user:1", b"user:2")
 
     def test_clear_redis_error_continues(self):
         """Test clearing continues even if Redis fails"""
         mock_redis_client = Mock()
-        mock_redis_client.keys.side_effect = Exception("Redis error")
+        mock_redis_client.scan_iter.side_effect = Exception("Redis error")
         self.cache_manager._redis_client = mock_redis_client
         self.cache_manager._memory_cache["user:1"] = "value1"
 
@@ -485,3 +486,65 @@ class TestGlobalCacheManager:
         from app.core.cache import cache_manager as cache_manager2
 
         assert cache_manager is cache_manager2
+
+
+class TestCacheManagerRedisConfig:
+    """Redis connection setup honours REDIS_ENABLED and uses timeouts."""
+
+    @patch("app.core.cache.redis")
+    @patch("app.core.cache.settings")
+    def test_redis_disabled_skips_connection(self, mock_settings, mock_redis):
+        mock_settings.REDIS_ENABLED = False
+
+        cache = CacheManager()
+
+        assert cache._redis_client is None
+        mock_redis.from_url.assert_not_called()
+
+    @patch("app.core.cache.redis")
+    @patch("app.core.cache.settings")
+    def test_redis_timeouts_configured(self, mock_settings, mock_redis):
+        mock_settings.REDIS_ENABLED = True
+        mock_settings.REDIS_URL = "redis://localhost:6379"
+        mock_redis.from_url.return_value = Mock()
+
+        CacheManager()
+
+        _, kwargs = mock_redis.from_url.call_args
+        assert kwargs["socket_connect_timeout"] == 2
+        assert kwargs["socket_timeout"] == 2
+
+
+class TestCacheStats:
+    """get_stats reports real hit/miss counters."""
+
+    def setup_method(self):
+        self.cache_manager = CacheManager()
+        self.cache_manager._redis_client = None
+
+    def test_hit_ratios_are_measured_not_hardcoded(self):
+        self.cache_manager.set("k", "v")
+        self.cache_manager.get("k")  # memory hit
+        self.cache_manager.get("missing")  # memory miss
+
+        stats = self.cache_manager.get_stats()
+
+        assert stats["memory_hits"] == 1
+        assert stats["memory_misses"] == 1
+        assert stats["memory_hit_ratio"] == 0.5
+        assert stats["redis_hit_ratio"] == 0.0
+
+    def test_redis_hit_ratio_uses_real_counters(self):
+        mock_redis_client = Mock()
+        mock_redis_client.get.return_value = json.dumps("v")
+        self.cache_manager._redis_client = mock_redis_client
+
+        self.cache_manager.get("a")  # redis hit
+        mock_redis_client.get.return_value = None
+        self.cache_manager.get("b")  # redis miss + memory miss
+
+        stats = self.cache_manager.get_stats()
+
+        assert stats["redis_hits"] == 1
+        assert stats["redis_misses"] == 1
+        assert stats["redis_hit_ratio"] == 0.5
