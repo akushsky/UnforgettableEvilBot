@@ -197,7 +197,7 @@ ehthumbs.db
 Thumbs.db
 
 # Docker
-.dockerignore
+# .dockerignore is tracked: it defines the build context for Coolify and local builds.
 
 # Alembic
 alembic.ini.bak

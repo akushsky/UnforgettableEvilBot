@@ -1,36 +1,75 @@
+# Git and orchestration
 .git
 .gitignore
 .worktrees/
+
+# Docker / compose
 .dockerignore
-Dockerfile
+Dockerfile*
 docker-compose*.yml
 
-# Local env / secrets / session material — never in the image
+# Local env, secrets and session material — never in the image
 .env
 .env.*
 whatsapp_sessions/
 **/whatsapp_sessions/
 whatsapp_bridge/sessions/
-whatsapp_bridge/node_modules/
 whatsapp_bridge/failed_forwards/
-*.log
-logs/
+whatsapp_bridge/node_modules/
 
-# Python caches / venvs / test artifacts
+# Python caches, virtualenvs, test and coverage artifacts
 __pycache__/
-*.pyc
+*.py[cod]
+.Python
 .venv/
 .venv-*/
-.pytest_cache/
+venv/
+ENV/
+.tox/
 .mypy_cache/
+.pytest_cache/
 .ruff_cache/
+.hypothesis/
+.coverage
+.coverage.*
+coverage.xml
 htmlcov/
-.coverage*
+*.egg-info/
+build/
+dist/
 tests/
+pytest.ini
 
-# Tooling dirs and stray docs not needed at runtime
+# Logs, databases, temporary files
+*.log
+logs/
+*.db
+*.sqlite
+*.sqlite3
+tmp/
+temp/
+*.tmp
+
+# Documentation (not needed at runtime)
+*.md
+docs/
+README*
+
+# IDE, OS and agent tooling
+.idea/
+.vscode/
 .claude/
 .cursor/
 .devin/
+*.swp
+*.swo
+*~
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
 bunny-api-docs.json
 uv.lock
