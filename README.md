@@ -102,7 +102,7 @@ See [`.env.example`](.env.example) for the full list.
 ```
 app/
   api/           # Route handlers (admin, auth, health, monitoring, users, webhooks)
-  auth/          # Authentication (JWT, admin sessions)
+  auth/          # Authentication (admin sessions, password hashing)
   core/          # Business logic (repositories, DI, cache, metrics, scheduling)
   database/      # SQLAlchemy connection with lazy engine init
   models/        # ORM models and Pydantic schemas

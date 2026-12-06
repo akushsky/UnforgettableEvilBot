@@ -60,9 +60,8 @@ class Settings:
             os.getenv("TELEGRAM_SSL_VERIFY", default_ssl_verify).lower() == "true"
         )
 
-        # JWT
+        # Signing key for admin session cookies
         self.SECRET_KEY = os.getenv("SECRET_KEY")
-        self.ALGORITHM = "HS256"
 
         # CORS
         self.CORS_ORIGINS = os.getenv(

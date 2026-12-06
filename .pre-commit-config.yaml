@@ -1,21 +1,24 @@
 repos:
   # Black - Python code formatter
   - repo: https://github.com/psf/black
-    rev: 26.3.1
+    rev: 26.10.1
     hooks:
       - id: black
         args: [--line-length=88]
+        # pyproject.toml excludes alembic/versions from Black; the hook passes
+        # filenames explicitly, so the exclusion has to be repeated here.
+        exclude: ^alembic/versions/
 
   # Ruff - Fast linter (replaces flake8 + isort + many plugins)
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.9.10
+    rev: v0.17.6
     hooks:
       - id: ruff
         args: [--fix, --exit-non-zero-on-fix]
 
   # MyPy - Type checker
   - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v1.8.0
+    rev: v1.17.1
     hooks:
       - id: mypy
         additional_dependencies:
@@ -52,7 +55,7 @@ repos:
 
   # Security checks - Bandit
   - repo: https://github.com/PyCQA/bandit
-    rev: 1.8.3
+    rev: 1.9.4
     hooks:
       - id: bandit
         args: [-r, -x, tests/, -c, pyproject.toml]

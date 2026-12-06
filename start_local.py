@@ -12,7 +12,7 @@ Usage:
 import argparse
 import os
 import signal
-import subprocess
+import subprocess  # nosec B404
 import sys
 import threading
 import time
@@ -205,7 +205,7 @@ class LocalDevelopmentServer:
 
             if log_file:
                 with open(log_file, "w") as f:
-                    process = subprocess.Popen(
+                    process = subprocess.Popen(  # nosec B603
                         cmd_list,
                         stdout=f,
                         stderr=f,
@@ -214,7 +214,7 @@ class LocalDevelopmentServer:
                         preexec_fn=os.setsid if os.name != "nt" else None,
                     )
             else:
-                process = subprocess.Popen(
+                process = subprocess.Popen(  # nosec B603
                     cmd_list,
                     cwd=cwd,
                     env=process_env,
@@ -293,7 +293,7 @@ class LocalDevelopmentServer:
         """Start Redis container"""
         self.log("🚀 Starting Redis container...")
         try:
-            result = subprocess.run(
+            result = subprocess.run(  # nosec B603 B607
                 ["docker-compose", "-f", "docker-compose.dev.yml", "up", "-d", "redis"],
                 capture_output=True,
                 text=True,
@@ -314,7 +314,7 @@ class LocalDevelopmentServer:
         """Run database migrations"""
         self.log("🔄 Running database migrations...")
         try:
-            result = subprocess.run(
+            result = subprocess.run(  # nosec B603 B607
                 ["alembic", "upgrade", "head"], capture_output=True, text=True
             )
             if result.returncode == 0:
@@ -347,7 +347,9 @@ class LocalDevelopmentServer:
         if not (bridge_dir / "node_modules").exists():
             self.log("📦 Installing WhatsApp Bridge dependencies...")
             try:
-                subprocess.run(["npm", "install"], cwd=bridge_dir, check=True)
+                subprocess.run(  # nosec B603 B607
+                    ["npm", "install"], cwd=bridge_dir, check=True
+                )
                 self.log("✅ Node.js dependencies installed")
             except (subprocess.CalledProcessError, FileNotFoundError):
                 self.log(
@@ -488,7 +490,7 @@ class LocalDevelopmentServer:
                     self.log("✅ WhatsApp Bridge is ready!")
                     break
             except Exception:
-                pass
+                pass  # nosec B110
             time.sleep(2)
             if i == 29:
                 self.log("❌ WhatsApp Bridge failed to start")
@@ -508,7 +510,7 @@ class LocalDevelopmentServer:
                     self.log("✅ FastAPI is ready!")
                     break
             except Exception:
-                pass
+                pass  # nosec B110
             time.sleep(2)
             if i == 29:
                 self.log("❌ FastAPI failed to start")
