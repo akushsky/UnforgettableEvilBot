@@ -33,7 +33,7 @@ COPY logging.conf /app/logging.conf
 
 # Install Node.js dependencies for WhatsApp Bridge
 WORKDIR /app/whatsapp_bridge
-RUN npm ci --only=production
+RUN npm ci --omit=dev
 WORKDIR /app
 
 # Create necessary directories with proper permissions
