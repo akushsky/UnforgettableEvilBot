@@ -24,7 +24,7 @@ WhatsApp Web → Node Baileys bridge (:3000) → FastAPI (:9876)
 # Unit tests (fast, SQLite + mocks — default for agents)
 pytest tests/unit/ -v -m "not integration"
 
-# Integration / e2e (needs Postgres + Redis — see docker-compose.test.yml)
+# Integration / e2e (SQLite fixtures; docker-compose.test.yml provides a real DB if wanted)
 pytest tests/ -v -m "integration or e2e"
 ./scripts/run_tests.sh unit|integration|all
 
@@ -52,7 +52,7 @@ alembic revision --autogenerate -m "description"
 | `docker/start.sh` | Prod entry: wait DB → alembic → bridge → uvicorn → restore-all |
 | `config/settings.py` | All env vars |
 | `app/api/` | Routes: webhooks, admin, health, monitoring, dashboard |
-| `app/core/` | Repositories, cache, metrics, async processor, cleanup |
+| `app/core/` | Repositories, cache, metrics, cleanup |
 | `app/whatsapp/service.py` | Bridge HTTP client (inbound / QR / chats) |
 | `app/whatsapp/official_service.py` | WhatsApp Business API (outbound digests only) |
 | `app/openai_service/` | Analysis + digest generation |
@@ -68,11 +68,11 @@ alembic revision --autogenerate -m "description"
 1. **Baileys bridge** — inbound messages, QR pairing, chat list, session files under `whatsapp_sessions/`
 2. **Official Business API** — outbound digest delivery only (`WHATSAPP_ACCESS_TOKEN`, phone number id)
 
-**Admin:** `/admin/login` (`ADMIN_PASSWORD`, in-memory cookie sessions — lost on restart). **Health:** `/health`. **Metrics:** `GET /metrics` on :9876 is JSON; Prometheus exposition is on :9090 inside the container. **Docs:** `/docs`.
+**Admin:** `/admin/login` (`ADMIN_PASSWORD`, stateless signed-cookie sessions, 8h TTL). **Health:** `/health`. **Metrics:** `GET /metrics` on :9876 is JSON; Prometheus exposition is on :9090 inside the container. **Docs:** `/docs` (DEBUG only).
 
 ### Required env (see `.env.example`)
 
-`DATABASE_URL`, `OPENAI_API_KEY`, `TELEGRAM_BOT_TOKEN`, `SECRET_KEY` (not the placeholder). Optional: Redis, WhatsApp Business API, `ADMIN_PASSWORD`, cleanup/pool tuning.
+`DATABASE_URL`, `OPENAI_API_KEY`, `TELEGRAM_BOT_TOKEN`, `SECRET_KEY` (not the placeholder), `BRIDGE_WEBHOOK_SECRET` (required outside DEBUG). Optional: Redis, WhatsApp Business API, `ADMIN_PASSWORD`, `ADMIN_USER_ID`, `CORS_ORIGINS`, `TELEGRAM_SSL_VERIFY`, `REDIS_ENABLED`, cleanup/pool tuning.
 
 ## Rules for agents
 

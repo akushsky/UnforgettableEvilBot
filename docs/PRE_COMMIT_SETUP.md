@@ -8,11 +8,10 @@ The pre-commit configuration includes:
 
 ### Code Quality Checks
 - **Black**: Python code formatter
-- **isort**: Import statement sorter
-- **flake8**: Linter with additional plugins
+- **Ruff**: Linter (also sorts imports)
 - **MyPy**: Type checker
 - **Bandit**: Security vulnerability scanner
-- **pydocstyle**: Documentation style checker
+- **pip-audit**: Dependency vulnerability scan
 
 ### Test Enforcement
 - **pytest**: Runs all tests before commit
@@ -133,11 +132,9 @@ pre-commit autoupdate
 The configuration is in `.pre-commit-config.yaml`. Key settings:
 
 - **Black line length**: 88 characters
-- **isort profile**: black-compatible
-- **flake8 plugins**: docstrings, import-order, bugbear, comprehensions
+- **Ruff**: rule set configured in `pyproject.toml`
 - **MyPy**: Ignores missing imports
 - **Bandit**: Excludes test files
-- **pydocstyle**: Google convention, excludes tests/migrations
 
 ## Benefits
 

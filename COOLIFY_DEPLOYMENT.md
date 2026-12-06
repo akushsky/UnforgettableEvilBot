@@ -9,7 +9,7 @@ This guide will help you deploy the WhatsApp Digest System to Coolify, a modern 
 **Yes, the system is fully compatible with Coolify!** Here's why:
 
 ### ✅ **Docker Support**
-- Multi-stage Dockerfile with Python 3.12
+- Single-stage Dockerfile (Python 3.12 + Node 20 for the bridge)
 - Optimized for production deployment
 - Health checks and proper signal handling
 
@@ -61,7 +61,12 @@ OPENAI_API_KEY=your-openai-api-key-here
 TELEGRAM_BOT_TOKEN=your-telegram-bot-token-here
 SECRET_KEY=your-super-secret-key-here
 ADMIN_PASSWORD=your-secure-admin-password-here
+# Shared secret between bridge and backend (required outside DEBUG)
+BRIDGE_WEBHOOK_SECRET=shared-secret-with-bridge
 ```
+
+Optional pass-throughs (see `docker-compose.coolify.yml`): `CORS_ORIGINS`,
+`ADMIN_USER_ID`, `REDIS_ENABLED`, `TELEGRAM_SSL_VERIFY`.
 
 ### 3. **Database Setup**
 
@@ -120,7 +125,7 @@ The system is configured with optimized limits:
 ### **Automatic Updates**
 1. Push changes to your repository
 2. Coolify will automatically rebuild and deploy
-3. Zero-downtime deployments
+3. Brief downtime during container restart (the bridge re-pairs from persisted session files)
 
 ### **Manual Updates**
 1. Go to Coolify dashboard
@@ -128,9 +133,9 @@ The system is configured with optimized limits:
 3. Click "Redeploy"
 
 ### **Database Migrations**
-- Migrations run automatically on startup
+- Migrations run automatically on startup via `docker/start.sh` (`alembic upgrade head`)
 - No manual intervention required
-- Safe rollback support
+- Roll back by restoring a database backup; `alembic downgrade` coverage is not guaranteed
 
 ## 🚨 Troubleshooting
 
