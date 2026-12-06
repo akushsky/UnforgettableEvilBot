@@ -73,7 +73,7 @@ def test_get_available_chats_success(mock_repo_factory, mock_whatsapp, client):
 
     mock_whatsapp_svc = AsyncMock()
     mock_whatsapp_svc.get_chats = AsyncMock(
-        return_value=[{"id": "chat1", "name": "Test Chat"}]
+        return_value={"ok": True, "chats": [{"id": "chat1", "name": "Test Chat"}]}
     )
     mock_whatsapp.return_value = mock_whatsapp_svc
 
@@ -332,20 +332,19 @@ def test_get_qr_code(mock_repo_factory, mock_httpx, client):
 def test_get_qr_code_404_initializes_client_then_pending(
     mock_repo_factory, mock_httpx, mock_get_wa, client
 ):
-    """When bridge has no QR yet, kick off initialize and return pending."""
+    """No QR yet: initialize is kicked off in background, response is pending."""
     mock_user_repo = Mock()
     mock_user_repo.get_by_id_or_404.return_value = Mock()
     mock_repo_factory.get_user_repository.return_value = mock_user_repo
 
-    missing = Mock(status_code=404, text="QR code not available")
-    still_missing = Mock(status_code=404, text="QR code not available")
+    missing = Mock(status_code=404, text="QR code not available", json=lambda: {})
     mock_client = AsyncMock()
-    mock_client.get = AsyncMock(side_effect=[missing, still_missing])
+    mock_client.get = AsyncMock(return_value=missing)
     mock_httpx.AsyncClient.return_value.__aenter__ = AsyncMock(return_value=mock_client)
     mock_httpx.AsyncClient.return_value.__aexit__ = AsyncMock(return_value=None)
 
     mock_wa = AsyncMock()
-    mock_wa.initialize_client = AsyncMock(return_value=True)
+    mock_wa.initialize_client = AsyncMock(return_value={"ok": True})
     mock_get_wa.return_value = mock_wa
 
     response = client.get("/admin/users/1/qr")
@@ -354,43 +353,44 @@ def test_get_qr_code_404_initializes_client_then_pending(
     data = response.json()
     assert data["status"] == "pending"
     mock_wa.initialize_client.assert_awaited_once_with(1)
-    assert mock_client.get.await_count == 2
+    assert mock_client.get.await_count == 1
 
 
 @patch("app.api.admin_routes.get_whatsapp_service")
 @patch("app.api.admin_routes.httpx")
 @patch("app.api.admin_routes.repository_factory")
-def test_get_qr_code_404_returns_qr_after_initialize(
+def test_get_qr_code_404_pairing_blocked_is_surfaced(
     mock_repo_factory, mock_httpx, mock_get_wa, client
 ):
-    """If initialize emits a QR quickly, return success on the retry GET."""
+    """A blocked bridge reports the block through the pending response."""
     mock_user_repo = Mock()
     mock_user_repo.get_by_id_or_404.return_value = Mock()
     mock_repo_factory.get_user_repository.return_value = mock_user_repo
 
-    missing = Mock(status_code=404, text="QR code not available")
-    ready = Mock()
-    ready.status_code = 200
-    ready.json.return_value = {
-        "qrCode": "data:image/png;base64,yyy",
-        "timestamp": "456",
-    }
+    blocked = Mock(
+        status_code=404,
+        text="QR code not available",
+        json=lambda: {
+            "pairingBlocked": True,
+            "pairingBlockReason": "blocked by WhatsApp",
+        },
+    )
     mock_client = AsyncMock()
-    mock_client.get = AsyncMock(side_effect=[missing, ready])
+    mock_client.get = AsyncMock(return_value=blocked)
     mock_httpx.AsyncClient.return_value.__aenter__ = AsyncMock(return_value=mock_client)
     mock_httpx.AsyncClient.return_value.__aexit__ = AsyncMock(return_value=None)
 
     mock_wa = AsyncMock()
-    mock_wa.initialize_client = AsyncMock(return_value=True)
+    mock_wa.initialize_client = AsyncMock(return_value={"ok": True})
     mock_get_wa.return_value = mock_wa
 
     response = client.get("/admin/users/1/qr")
 
     assert response.status_code == 200
     data = response.json()
-    assert data["status"] == "success"
-    assert data["qr_code"] == "data:image/png;base64,yyy"
-    mock_wa.initialize_client.assert_awaited_once_with(1)
+    assert data["status"] == "pending"
+    assert data["pairing_blocked"] is True
+    assert data["pairing_block_reason"] == "blocked by WhatsApp"
 
 
 @patch("app.api.admin_routes.get_whatsapp_service")
@@ -399,27 +399,26 @@ def test_get_qr_code_404_returns_qr_after_initialize(
 def test_get_qr_code_404_initialize_failure(
     mock_repo_factory, mock_httpx, mock_get_wa, client
 ):
-    """Failed initialize must surface as an error, not endless pending."""
+    """Initialize failure stays fire-and-forget; the UI keeps polling."""
     mock_user_repo = Mock()
     mock_user_repo.get_by_id_or_404.return_value = Mock()
     mock_repo_factory.get_user_repository.return_value = mock_user_repo
 
-    missing = Mock(status_code=404, text="QR code not available")
+    missing = Mock(status_code=404, text="QR code not available", json=lambda: {})
     mock_client = AsyncMock()
     mock_client.get = AsyncMock(return_value=missing)
     mock_httpx.AsyncClient.return_value.__aenter__ = AsyncMock(return_value=mock_client)
     mock_httpx.AsyncClient.return_value.__aexit__ = AsyncMock(return_value=None)
 
     mock_wa = AsyncMock()
-    mock_wa.initialize_client = AsyncMock(return_value=False)
+    mock_wa.initialize_client = AsyncMock(return_value={"ok": False})
     mock_get_wa.return_value = mock_wa
 
     response = client.get("/admin/users/1/qr")
 
-    assert response.status_code == 500
+    assert response.status_code == 200
     data = response.json()
-    assert data["status"] == "error"
-    assert "WhatsApp" in data["message"]
+    assert data["status"] == "pending"
     mock_wa.initialize_client.assert_awaited_once_with(1)
     assert mock_client.get.await_count == 1
 
@@ -571,6 +570,7 @@ def test_pair_code_success(mock_repo_factory, mock_whatsapp, client):
     mock_svc = AsyncMock()
     mock_svc.request_pairing_code = AsyncMock(
         return_value={
+            "ok": True,
             "success": True,
             "code": "12345678",
             "phone": "972501234567",
@@ -601,7 +601,7 @@ def test_pair_code_bridge_400_maps_to_400(mock_repo_factory, mock_whatsapp, clie
     mock_svc = AsyncMock()
     mock_svc.request_pairing_code = AsyncMock(
         return_value={
-            "success": False,
+            "ok": False,
             "error": "phone is required (digits, min 8)",
             "status_code": 400,
         }
@@ -616,7 +616,7 @@ def test_pair_code_bridge_400_maps_to_400(mock_repo_factory, mock_whatsapp, clie
 
 @patch("app.api.admin_routes.repository_factory")
 def test_update_whatsapp_status(mock_repo_factory, client):
-    """Test POST /admin/users/{user_id}/whatsapp/update-status updates status."""
+    """update-status is a no-op: the bridge owns connection state now."""
     mock_user = Mock()
     mock_user.id = 1
     mock_user.whatsapp_connected = False
@@ -633,7 +633,8 @@ def test_update_whatsapp_status(mock_repo_factory, client):
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "success"
-    assert mock_user.whatsapp_connected is True
+    assert "No-op" in data["message"]
+    assert mock_user.whatsapp_connected is False
 
 
 def _digest_candidate(preference_name=None, telegram_channel_id="-100123"):

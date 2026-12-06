@@ -62,7 +62,16 @@ def has_digest_delivery_channel(user, db: Session) -> bool:
 
 
 def can_generate_immediate_digest(user, db: Session) -> bool:
-    """Whether the admin UI/API may trigger an immediate digest for this user."""
-    return bool(
-        user.is_active and user.whatsapp_connected
-    ) and has_digest_delivery_channel(user, db)
+    """Whether the admin UI/API may trigger an immediate digest for this user.
+
+    A live WhatsApp session is only needed when the digest is delivered over
+    WhatsApp; Telegram delivery works from stored messages alone.
+    """
+    if not user.is_active:
+        return False
+
+    preference = getattr(user.digest_preference, "name", None)
+    if preference == "whatsapp" and not user.whatsapp_connected:
+        return False
+
+    return has_digest_delivery_channel(user, db)

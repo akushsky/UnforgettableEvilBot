@@ -699,6 +699,8 @@ async function generateQRCode() {
             displayQRCode(result.qr_code, result.timestamp);
             startLiveQRRefresh();
             startQRCodeMonitoring();
+        } else if (result.pairing_blocked) {
+            showError(result.pairing_block_reason || 'Привязка заблокирована WhatsApp. Попробуйте позже.');
         } else if (result.status === 'pending' || result.status === 'success') {
             // Клиент инициализирован, ждем QR-код
             showWaitingForQR();
@@ -912,6 +914,12 @@ function startQRCodeMonitoring() {
             if (result.pairing_stopped) {
                 clearPairingTimers();
                 showError(result.pairing_stop_reason || 'Привязка остановлена. Начните заново.');
+                return;
+            }
+
+            if (result.pairing_blocked) {
+                clearPairingTimers();
+                showError(result.pairing_block_reason || 'Привязка заблокирована WhatsApp. Попробуйте позже.');
                 return;
             }
 

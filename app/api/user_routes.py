@@ -1,6 +1,5 @@
 from datetime import UTC, datetime
 
-import httpx
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
@@ -11,9 +10,9 @@ from app.auth.security import get_password_hash
 from app.core.digest_delivery import can_generate_immediate_digest
 from app.core.repository_factory import repository_factory
 from app.database.connection import get_db
+from app.dependencies import get_whatsapp_service
 from app.models.database import User
 from config.logging_config import get_logger
-from config.settings import settings
 
 logger = get_logger(__name__)
 
@@ -28,7 +27,7 @@ templates = Jinja2Templates(directory="web/templates")
 @router.get("/users", response_class=HTMLResponse)
 async def users_page(request: Request, db: Session = Depends(get_db)):
     """User management page"""
-    users = repository_factory.get_user_repository().get_all(db)
+    users = repository_factory.get_user_repository().iter_all(db)
     return templates.TemplateResponse(request, "users.html", context={"users": users})
 
 
@@ -94,7 +93,7 @@ async def user_detail(user_id: int, request: Request, db: Session = Depends(get_
     preference = getattr(user.digest_preference, "name", None)
     if not user.is_active:
         digest_block_reason = "Пользователь приостановлен."
-    elif not user.whatsapp_connected:
+    elif preference == "whatsapp" and not user.whatsapp_connected:
         digest_block_reason = "WhatsApp не подключен."
     elif preference == "whatsapp" and not whatsapp_phones:
         digest_block_reason = "Нет номеров WhatsApp для доставки."
@@ -187,19 +186,14 @@ async def suspend_user_web(user_id: int, db: Session = Depends(get_db)):
     db.commit()
 
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            disconnect_response = await client.post(
-                f"{settings.WHATSAPP_BRIDGE_URL}/disconnect/{user_id}",
-                json={"reason": "user_suspended"},
+        whatsapp_service = get_whatsapp_service()
+        result = await whatsapp_service.disconnect(user_id, reason="user_suspended")
+        if result.get("ok"):
+            logger.info(f"WhatsApp bridge disconnected for suspended user {user_id}")
+        else:
+            logger.warning(
+                f"Failed to disconnect WhatsApp bridge for user {user_id}: {result.get('error')}"
             )
-            if disconnect_response.status_code == 200:
-                logger.info(
-                    f"WhatsApp bridge disconnected for suspended user {user_id}"
-                )
-            else:
-                logger.warning(
-                    f"Failed to disconnect WhatsApp bridge for user {user_id}: {disconnect_response.status_code}"
-                )
     except Exception as e:
         logger.error(
             f"Error disconnecting WhatsApp bridge for suspended user {user_id}: {e}"
@@ -230,15 +224,16 @@ async def resume_user_web(user_id: int, db: Session = Depends(get_db)):
     db.commit()
 
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            reconnect_response = await client.post(
-                f"{settings.WHATSAPP_BRIDGE_URL}/reconnect/{user_id}",
-                json={"reason": "user_resumed"},
+        whatsapp_service = get_whatsapp_service()
+        result = await whatsapp_service.reconnect(user_id, reason="user_resumed")
+        if result.get("ok"):
+            logger.info(
+                f"WhatsApp bridge reconnection initiated for resumed user {user_id}"
             )
-            if reconnect_response.status_code == 200:
-                logger.info(
-                    f"WhatsApp bridge reconnection initiated for resumed user {user_id}"
-                )
+        else:
+            logger.warning(
+                f"Failed to reconnect WhatsApp bridge for user {user_id}: {result.get('error')}"
+            )
     except Exception as e:
         logger.error(
             f"Error reconnecting WhatsApp bridge for resumed user {user_id}: {e}"

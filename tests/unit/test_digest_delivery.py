@@ -85,3 +85,22 @@ def test_can_generate_requires_active_and_connected(mock_repo_factory):
         is False
     )
     assert can_generate_immediate_digest(_user(preference="whatsapp"), db) is True
+
+
+@patch("app.core.digest_delivery.repository_factory")
+def test_telegram_delivery_does_not_require_whatsapp(mock_repo_factory):
+    """Telegram digests are built from stored messages — no live session needed."""
+    db = Mock()
+
+    assert (
+        can_generate_immediate_digest(
+            _user(preference="telegram", telegram_channel_id="-1001", wa=False), db
+        )
+        is True
+    )
+    assert (
+        can_generate_immediate_digest(
+            _user(preference=None, telegram_channel_id="-1001", wa=False), db
+        )
+        is True
+    )

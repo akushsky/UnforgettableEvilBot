@@ -77,14 +77,14 @@ def test_admin_routes_require_authentication(method, path, unauthenticated_clien
 def test_users_page_returns_html(mock_repo_factory, client):
     """Test GET /admin/users returns HTML user list page."""
     mock_user_repo = Mock()
-    mock_user_repo.get_all.return_value = []
+    mock_user_repo.iter_all.return_value = []
     mock_repo_factory.get_user_repository.return_value = mock_user_repo
 
     response = client.get("/admin/users")
 
     assert response.status_code == 200
     assert "text/html" in response.headers.get("content-type", "")
-    mock_user_repo.get_all.assert_called_once()
+    mock_user_repo.iter_all.assert_called_once()
 
 
 @patch("app.api.user_routes.repository_factory")
@@ -182,7 +182,7 @@ def test_user_detail_page(mock_repo_factory, mock_can_generate, client):
     html = response.text
     assert 'id="generate-digest-btn"' in html
     assert "disabled" in html
-    assert "WhatsApp не подключен." in html
+    assert "Telegram канал не настроен." in html
 
 
 @patch("app.api.user_routes.can_generate_immediate_digest", return_value=False)
@@ -256,15 +256,10 @@ def test_suspend_user_success(mock_repo_factory, client):
     mock_user_repo.get_by_id_or_404.return_value = mock_user
     mock_repo_factory.get_user_repository.return_value = mock_user_repo
 
-    with patch("app.api.user_routes.httpx") as mock_httpx:
-        mock_client = AsyncMock()
-        mock_response = Mock()
-        mock_response.status_code = 200
-        mock_client.post = AsyncMock(return_value=mock_response)
-        mock_httpx.AsyncClient.return_value.__aenter__ = AsyncMock(
-            return_value=mock_client
-        )
-        mock_httpx.AsyncClient.return_value.__aexit__ = AsyncMock(return_value=None)
+    with patch("app.api.user_routes.get_whatsapp_service") as mock_get_service:
+        mock_service = Mock()
+        mock_service.disconnect = AsyncMock(return_value={"ok": True})
+        mock_get_service.return_value = mock_service
 
         response = client.post("/admin/users/1/suspend")
 
@@ -273,6 +268,7 @@ def test_suspend_user_success(mock_repo_factory, client):
     assert data["status"] == "success"
     assert "suspended" in data["message"].lower()
     assert mock_user.is_active is False
+    mock_service.disconnect.assert_awaited_once_with(1, reason="user_suspended")
 
 
 @patch("app.api.user_routes.repository_factory")
@@ -287,15 +283,10 @@ def test_resume_user_success(mock_repo_factory, client):
     mock_user_repo.get_by_id_or_404.return_value = mock_user
     mock_repo_factory.get_user_repository.return_value = mock_user_repo
 
-    with patch("app.api.user_routes.httpx") as mock_httpx:
-        mock_client = AsyncMock()
-        mock_response = Mock()
-        mock_response.status_code = 200
-        mock_client.post = AsyncMock(return_value=mock_response)
-        mock_httpx.AsyncClient.return_value.__aenter__ = AsyncMock(
-            return_value=mock_client
-        )
-        mock_httpx.AsyncClient.return_value.__aexit__ = AsyncMock(return_value=None)
+    with patch("app.api.user_routes.get_whatsapp_service") as mock_get_service:
+        mock_service = Mock()
+        mock_service.reconnect = AsyncMock(return_value={"ok": True})
+        mock_get_service.return_value = mock_service
 
         response = client.post("/admin/users/1/resume")
 
@@ -303,3 +294,4 @@ def test_resume_user_success(mock_repo_factory, client):
     data = response.json()
     assert data["status"] == "success"
     assert mock_user.is_active is True
+    mock_service.reconnect.assert_awaited_once_with(1, reason="user_resumed")
