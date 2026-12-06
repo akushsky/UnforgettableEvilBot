@@ -1,5 +1,19 @@
 import os
 
+# Substrings that mark a secret as a shipped placeholder rather than a real
+# value. Compared case-insensitively.
+FORBIDDEN_SECRET_MARKERS = ("your-secret", "change", "changeme", "example")
+
+SECRET_KEY_MIN_LENGTH = 32
+ADMIN_PASSWORD_MIN_LENGTH = 12
+
+
+def _is_placeholder_secret(value: str) -> bool:
+    """Whether a configured secret is a known placeholder string."""
+    lowered = value.lower()
+    return any(marker in lowered for marker in FORBIDDEN_SECRET_MARKERS)
+
+
 # Load environment variables from .env file
 try:
     from dotenv import load_dotenv
@@ -47,11 +61,8 @@ class Settings:
         )
 
         # JWT
-        self.SECRET_KEY = os.getenv("SECRET_KEY", "your-secret-key-here")
+        self.SECRET_KEY = os.getenv("SECRET_KEY")
         self.ALGORITHM = "HS256"
-        self.ACCESS_TOKEN_EXPIRE_MINUTES = int(
-            os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30")
-        )
 
         # CORS
         self.CORS_ORIGINS = os.getenv(
@@ -66,7 +77,6 @@ class Settings:
         # Performance settings
         self.MAX_WORKERS = int(os.getenv("MAX_WORKERS", "10"))
         self.MAX_PROCESS_WORKERS = int(os.getenv("MAX_PROCESS_WORKERS", "4"))
-        self.CACHE_TTL_DEFAULT = int(os.getenv("CACHE_TTL_DEFAULT", "3600"))
         self.DB_POOL_SIZE = int(os.getenv("DB_POOL_SIZE", "20"))
         self.DB_MAX_OVERFLOW = int(os.getenv("DB_MAX_OVERFLOW", "30"))
 
@@ -77,16 +87,13 @@ class Settings:
         self.CLEANUP_OLD_SYSTEM_LOGS_DAYS = int(
             os.getenv("CLEANUP_OLD_SYSTEM_LOGS_DAYS", "7")
         )
-        self.CLEANUP_COMPLETED_TASKS_HOURS = int(
-            os.getenv("CLEANUP_COMPLETED_TASKS_HOURS", "24")
-        )
 
         # WhatsApp settings
         self.WHATSAPP_SESSION_PATH = os.getenv(
             "WHATSAPP_SESSION_PATH", "./whatsapp_sessions"
         )
         self.WHATSAPP_BRIDGE_URL = os.getenv(
-            "WHATSAPP_BRIDGE_URL", "http://localhost:3000"
+            "WHATSAPP_BRIDGE_URL", "http://127.0.0.1:3000"
         )
 
         # Shared secret the Baileys bridge must present on webhook calls
@@ -95,7 +102,6 @@ class Settings:
         # WhatsApp Business API settings
         self.WHATSAPP_ACCESS_TOKEN = os.getenv("WHATSAPP_ACCESS_TOKEN")
         self.WHATSAPP_PHONE_NUMBER_ID = os.getenv("WHATSAPP_PHONE_NUMBER_ID")
-        self.WHATSAPP_BUSINESS_ACCOUNT_ID = os.getenv("WHATSAPP_BUSINESS_ACCOUNT_ID")
 
         # Async processor settings
         self.SKIP_ASYNC_PROCESSOR = (
@@ -128,14 +134,18 @@ class Settings:
 
         # Outside DEBUG the bridge webhooks fail closed without a shared
         # secret, so a missing value means silent inbound message loss.
+        # The admin UI has no other auth than ADMIN_PASSWORD, so production
+        # and test deployments must set one.
         if not self.DEBUG:
             required_vars.append(
                 ("BRIDGE_WEBHOOK_SECRET", (self.BRIDGE_WEBHOOK_SECRET or "").strip())
             )
+        if not self.DEBUG and not self.TESTING:
+            required_vars.append(("ADMIN_PASSWORD", self.ADMIN_PASSWORD))
 
         missing_vars = []
         for var_name, var_value in required_vars:
-            if not var_value or var_value == "your-secret-key-here":
+            if not var_value or not str(var_value).strip():
                 missing_vars.append(var_name)
 
         if missing_vars:
@@ -143,7 +153,33 @@ class Settings:
                 f"Missing required environment variables: {', '.join(missing_vars)}"
             )
 
+        self._validate_secret_strength()
+
         self._validated = True
+
+    def _validate_secret_strength(self):
+        """Reject short secrets and known placeholder strings."""
+        problems = []
+
+        secret_key = self.SECRET_KEY or ""
+        if len(secret_key) < SECRET_KEY_MIN_LENGTH:
+            problems.append(
+                f"SECRET_KEY must be at least {SECRET_KEY_MIN_LENGTH} characters"
+            )
+        elif _is_placeholder_secret(secret_key):
+            problems.append("SECRET_KEY looks like a placeholder value")
+
+        admin_password = self.ADMIN_PASSWORD or ""
+        if admin_password:
+            if len(admin_password) < ADMIN_PASSWORD_MIN_LENGTH:
+                problems.append(
+                    f"ADMIN_PASSWORD must be at least {ADMIN_PASSWORD_MIN_LENGTH} characters"
+                )
+            elif _is_placeholder_secret(admin_password):
+                problems.append("ADMIN_PASSWORD looks like a placeholder value")
+
+        if problems:
+            raise ValueError("Invalid secret configuration: " + "; ".join(problems))
 
 
 # Global settings instance
