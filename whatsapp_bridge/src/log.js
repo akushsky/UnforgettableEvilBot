@@ -32,6 +32,17 @@ const REDACT_PATHS = [
   '*.secret',
   '*.clientInfo',
   '*.pushName',
+  // JIDs carry phone numbers: the Baileys error context includes message keys.
+  'key.remoteJid',
+  'key.participant',
+  '*.key.remoteJid',
+  '*.key.participant',
+  'remoteJid',
+  'participant',
+  'jid',
+  '*.remoteJid',
+  '*.participant',
+  '*.jid',
   'req.headers["x-bridge-secret"]',
   'res.headers["x-bridge-secret"]',
 ];

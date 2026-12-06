@@ -447,6 +447,28 @@ async def whatsapp_disconnected(
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
+def _close_unanalysable_message(message_id: str) -> None:
+    """Mark a message that carries no text as processed.
+
+    Media without a caption is stored as EMPTY_CONTENT_PLACEHOLDER. There is
+    nothing for the AI to read, so the row must leave the digest queue instead
+    of waiting forever — or, worse, being scored from the placeholder text.
+    """
+    from app.database.connection import get_db_session
+
+    try:
+        with get_db_session() as db:
+            stored = (
+                repository_factory.get_whatsapp_message_repository().get_by_message_id(
+                    db, message_id
+                )
+            )
+            if stored is not None and not stored.is_processed:
+                stored.is_processed = True
+    except Exception as e:
+        logger.error(f"Failed to close out unanalysable message {message_id}: {e}")
+
+
 async def analyze_and_save_message(
     message: WhatsAppMessageWebhook,
     chat_db_id: int,
@@ -460,11 +482,12 @@ async def analyze_and_save_message(
         sanitized_content = SecurityValidators.sanitize_message_text(
             message.content, max_length=MAX_CONTENT_LENGTH
         )
-        if not sanitized_content:
+        if not sanitized_content or sanitized_content == EMPTY_CONTENT_PLACEHOLDER:
             logger.info(
                 f"Message {message.messageId} has no analysable text - "
-                "keeping provisional importance"
+                "closing it out of the digest queue"
             )
+            _close_unanalysable_message(message.messageId)
             return
 
         openai_service = get_openai_service()

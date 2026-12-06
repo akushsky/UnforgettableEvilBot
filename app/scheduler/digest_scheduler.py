@@ -284,7 +284,10 @@ class DigestScheduler:
         processing_attempts (incremented by analyze_and_save_message on
         failure) gives up on permanently failing rows. Never raises.
         """
-        from app.api.whatsapp_webhooks import analyze_and_save_message
+        from app.api.whatsapp_webhooks import (
+            EMPTY_CONTENT_PLACEHOLDER,
+            analyze_and_save_message,
+        )
 
         try:
             pending: list[tuple[WhatsAppMessageWebhook, int, str]] = []
@@ -305,6 +308,9 @@ class DigestScheduler:
                             < UNANALYZED_RETRY_MAX_ATTEMPTS,
                             WhatsAppMessage.processing_attempts.is_(None),
                         ),
+                        # Media without a caption carries no text to analyse;
+                        # analyze_and_save_message closes those rows out.
+                        WhatsAppMessage.content != EMPTY_CONTENT_PLACEHOLDER,
                     )
                     .limit(UNANALYZED_RETRY_BATCH_SIZE)
                     .all()

@@ -678,7 +678,7 @@ class TestAnalyzeAndSaveMessage:
 
     @pytest.mark.asyncio
     async def test_empty_content_keeps_provisional_importance(self):
-        """Test that a media-only message is left alone instead of re-inserted"""
+        """Test that a media-only message is not scored or re-inserted"""
         db = Mock(spec=Session)
         openai_service = self._openai(5)
 
@@ -697,6 +697,41 @@ class TestAnalyzeAndSaveMessage:
             )
 
         openai_service.analyze_message_importance.assert_not_awaited()
+        assert not db.add.called
+
+    @pytest.mark.asyncio
+    async def test_media_placeholder_is_closed_out_without_analysis(self):
+        """A stored media placeholder leaves the digest queue unscored.
+
+        The webhook stores media without a caption as EMPTY_CONTENT_PLACEHOLDER.
+        Sending that text to the model produced a made-up importance and let
+        the row into digests, so it must be closed out instead.
+        """
+        db = Mock(spec=Session)
+        stored = self._stored_message()
+        repo_factory = _mock_repositories(existing_message=stored)
+        openai_service = self._openai(5)
+
+        with (
+            patch("app.api.whatsapp_webhooks.repository_factory", repo_factory),
+            patch(
+                "app.database.connection.get_db_session",
+                lambda: _fake_db_session(db),
+            ),
+            patch(
+                "app.api.whatsapp_webhooks.get_openai_service",
+                return_value=openai_service,
+            ),
+        ):
+            await analyze_and_save_message(
+                _make_webhook_message(content=EMPTY_CONTENT_PLACEHOLDER, hasMedia=True),
+                42,
+                "1",
+            )
+
+        openai_service.analyze_message_importance.assert_not_awaited()
+        assert stored.is_processed is True
+        assert stored.ai_analyzed is False
         assert not db.add.called
 
     @pytest.mark.asyncio
