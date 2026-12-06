@@ -8,6 +8,15 @@ log() {
     echo "[$(date +'%Y-%m-%d %H:%M:%S')] $1"
 }
 
+# Bridge API calls need the shared secret (all routes except /health).
+bridge_curl() {
+    if [ -n "${BRIDGE_WEBHOOK_SECRET:-}" ]; then
+        curl -H "X-Bridge-Secret: ${BRIDGE_WEBHOOK_SECRET}" "$@"
+    else
+        curl "$@"
+    fi
+}
+
 # Function for graceful shutdown
 cleanup() {
     log "📛 Shutting down services..."
@@ -123,7 +132,7 @@ log "📋 Admin Panel: http://localhost:${PORT:-9876}/admin"
 log "🔄 Waiting for services to fully initialize..."
 sleep 5
 log "🔄 Initiating auto-reconnection..."
-curl -X POST http://localhost:3000/restore-all > /dev/null 2>&1 || true
+bridge_curl -X POST http://localhost:3000/restore-all > /dev/null 2>&1 || true
 
 # Monitor processes
 while true; do
@@ -135,7 +144,7 @@ while true; do
         BRIDGE_PID=$!
         cd /app
         sleep 10
-        curl -X POST http://localhost:3000/restore-all > /dev/null 2>&1 || true
+        bridge_curl -X POST http://localhost:3000/restore-all > /dev/null 2>&1 || true
     fi
 
     if ! kill -0 "$API_PID" 2>/dev/null; then

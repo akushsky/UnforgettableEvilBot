@@ -3,16 +3,33 @@
 Документ описывает шаги на продакшене, которые нельзя выполнить из репозитория.
 Код и миграции — в фазах 1–3 и 5–6 плана; здесь только эксплуатация.
 
-- Прод: `https://relay.jroots.co/`, Coolify на Hetzner, один контейнер `whatsapp-digest-app` (мост и API в одном процессе-супервизоре `docker/start.sh`).
+- Прод: `https://relay.jroots.co/`, Coolify на Hetzner, один контейнер `whatsapp-digest-app` (мост и API под управлением `docker/start.sh`).
 - Том `whatsapp-sessions` смонтирован в `/app/whatsapp_sessions`; логи моста — `/app/logs/bridge.log` и stdout контейнера.
 - Секреты задаются в Coolify UI, не в репозитории.
+- Новый мост требует заголовок `X-Bridge-Secret` на всех маршрутах, кроме `GET /health`.
 
 ## Предусловия
 
 1. Доступ по SSH к Coolify-хосту.
 2. Согласованное окно обслуживания (даунтайм допустим).
-3. Новый образ моста собран и проверен на стейджинге (фаза 4.1–4.2).
+3. Новый образ моста собран и проверен на стейджинге (шаги 4.1–4.2).
 4. Старый тег образа сохранён для отката.
+
+## Подготовка окружения в shell
+
+```bash
+CID=$(docker ps --filter "name=whatsapp-digest" -q | head -1)
+B=~/ueb-backup/$(date +%F-%H%M); mkdir -p "$B"
+
+# Вызов API моста внутри контейнера; секрет берётся из окружения контейнера.
+bridge() {
+  docker exec "$CID" sh -c 'if [ -n "$BRIDGE_WEBHOOK_SECRET" ]; then
+      curl -s -H "X-Bridge-Secret: $BRIDGE_WEBHOOK_SECRET" "$@"
+    else
+      curl -s "$@"
+    fi' sh "$@"
+}
+```
 
 ---
 
@@ -21,14 +38,11 @@
 ### 0.1. Бэкап (обязательно до любых изменений)
 
 ```bash
-CID=$(docker ps --filter "name=whatsapp-digest" -q | head -1)
-B=~/ueb-backup/$(date +%F-%H%M); mkdir -p "$B"
-
 # сессии и состояние моста
 docker exec "$CID" tar -C /app -czf - whatsapp_sessions > "$B/whatsapp_sessions.tgz"
 shasum -a 256 "$B/whatsapp_sessions.tgz" | tee "$B/whatsapp_sessions.sha256"
 docker exec "$CID" cat /app/whatsapp_sessions/client_states.json > "$B/client_states.json" 2>/dev/null
-docker exec "$CID" sh -c 'ls -la /app/whatsapp_sessions; ls -la /app/whatsapp_sessions/failed_forwards 2>/dev/null' > "$B/sessions-listing.txt"
+docker exec "$CID" sh -c 'ls -la /app/whatsapp_sessions; ls -la /app/whatsapp_sessions/failed_forwards 2>/dev/null; ls -la /app/whatsapp_sessions/outbox 2>/dev/null' > "$B/sessions-listing.txt"
 
 # логи моста и контейнера
 docker cp "$CID":/app/logs/bridge.log "$B/bridge.log" 2>/dev/null
@@ -44,7 +58,6 @@ shasum -a 256 "$B/db.sql" | tee "$B/db.sha256"
 ### 0.2. Инвентаризация
 
 ```bash
-CID=$(docker ps --filter "name=whatsapp-digest" -q | head -1)
 docker exec "$CID" sh -c 'for d in /app/whatsapp_sessions/session-*; do
   printf "%s " "$d"
   python3 - "$d/creds.json" <<PY
@@ -75,34 +88,33 @@ SELECT user_id, count(*) FROM monitored_chats GROUP BY user_id ORDER BY 2 DESC;
 
 ```bash
 docker exec "$CID" curl -s localhost:3000/health
-for id in <id1> <id2>; do docker exec "$CID" curl -s "localhost:3000/status/$id"; echo; done
-docker exec "$CID" curl -s "localhost:9876/health" | head -c 400
+for id in <id1> <id2>; do bridge "localhost:3000/status/$id"; echo; done
+docker exec "$CID" curl -s localhost:9876/health | head -c 400
 ```
 
-Зафиксировать: `clients`, `connected`, `disconnectStatusCode`, `lastSeen`.
+Зафиксировать: `clients`, `connected`, `state`, `disconnectStatusCode`, `lastSeen`.
 
 ### 0.4. Проба привязки (на тестовых номерах, не на пользовательских)
 
-Цель — узнать, работает ли привязка для личного и для Business-аккаунта, и не упирается ли она в passkey или ошибку 516.
+Цель — узнать, работает ли привязка для личного и для Business-аккаунта и не упирается ли она в passkey или ошибку 516.
 
 ```bash
-docker exec "$CID" curl -s -X POST localhost:3000/initialize/<test-user-id> \
-  -H "X-Bridge-Secret: $BRIDGE_WEBHOOK_SECRET"
-docker exec "$CID" curl -s localhost:3000/qr/<test-user-id>        # qrCode -> data-URL
-docker exec "$CID" curl -s -X POST localhost:3000/pair-code/<test-user-id> \
-  -H 'Content-Type: application/json' -H "X-Bridge-Secret: $BRIDGE_WEBHOOK_SECRET" \
-  -d '{"phone":"<digits>"}'
+bridge -X POST localhost:3000/initialize/<test-user-id>
+bridge localhost:3000/qr/<test-user-id>                       # qrCode -> data-URL
+bridge -X POST -H 'Content-Type: application/json' \
+  -d '{"phone":"<digits>"}' localhost:3000/pair-code/<test-user-id>
+bridge localhost:3000/status/<test-user-id>
 ```
 
-Записать: код ответа, `statusCode` из `/status`, появились ли `pairingBlocked` / `pairingBlockReason`.
+Записать: код ответа, `statusCode`, `pairingBlocked`, `pairingBlockReason`.
 Если привязка не проходит — см. раздел «Если привязка упёрлась в passkey или 516».
 
 ### 0.5. Заморозить опасные операции
 
-До конца работ не выполнять:
+До конца работ не выполнять на старом мосте:
 
 - `POST /cleanup-stale-state`
-- `POST /reconnect/:userId` на старом мосту
+- `POST /reconnect/:userId`
 - suspend/resume пользователя в админке
 
 Все три пути на старом мосту удаляют каталог сессии, а перепривязка может оказаться невозможной.
@@ -115,7 +127,7 @@ python3 -c "import secrets; print('ADMIN_PASSWORD=' + secrets.token_urlsafe(24))
 python3 -c "import secrets; print('BRIDGE_WEBHOOK_SECRET=' + secrets.token_urlsafe(32))"
 ```
 
-Значения задаются в Coolify UI. `BRIDGE_WEBHOOK_SECRET` меняется одновременно для моста и API (один контейнер, один рестарт). После рестарта проверить `/health` моста (должен быть 200, не 503) и `/status`.
+Значения задаются в Coolify UI. `BRIDGE_WEBHOOK_SECRET` меняется одновременно для моста и API (один контейнер, один рестарт). После рестарта проверить `/health` моста (200, не 503) и `/status` каждого пользователя.
 
 **Приёмка фазы 0:** бэкап сессий и БД с контрольными суммами; ответ «жив ли шлюз, работает ли привязка и для каких типов аккаунтов»; секреты ротированы; опасные операции заморожены.
 
@@ -129,10 +141,8 @@ python3 -c "import secrets; print('BRIDGE_WEBHOOK_SECRET=' + secrets.token_urlsa
 
 ### 4.2. Soak 24–48 часов
 
-Снимать раз в несколько часов:
-
 ```bash
-docker exec "$CID" curl -s localhost:3000/metrics -H "X-Bridge-Secret: $BRIDGE_WEBHOOK_SECRET"
+bridge localhost:3000/metrics
 docker exec "$CID" curl -s localhost:3000/health
 docker logs "$CID" --since 1h | grep -E '"level":(50|60)' | tail -20
 ```
@@ -148,15 +158,15 @@ docker logs "$CID" --since 1h | grep -E '"level":(50|60)' | tail -20
 
 ```bash
 docker exec "$CID" curl -s localhost:3000/health
-for id in <все id>; do docker exec "$CID" curl -s "localhost:3000/status/$id"; echo; done
+for id in <все id>; do bridge "localhost:3000/status/$id"; echo; done
 ```
 
-5. Убедиться, что сообщения пошли: `SELECT max(timestamp) FROM whatsapp_messages;` и счётчик `messages_forwarded_total` в `/metrics`.
+5. Убедиться, что сообщения пошли: `SELECT max(timestamp) FROM whatsapp_messages;` и счётчик пересланных сообщений в `/metrics`.
 6. Проверить `outbox_pending` — он должен дренироваться, если бэкенд был недоступен во время рестарта.
 
 ### 4.4. Запасной путь: перепривязка
 
-Если сессия пользователя не восстановилась на 7.x (состояние `degraded` или `logged_out`), перепривязка выполняется в том же окне: `POST /initialize/:id`, пользователь сканирует QR.
+Если сессия пользователя не восстановилась на 7.x (состояние `degraded` или `logged_out`), перепривязка выполняется в том же окне: `bridge -X POST localhost:3000/initialize/<id>`, пользователь сканирует QR.
 
 Перепривязка допустима только если проба 0.4 показала, что привязка работает для этого типа аккаунта.
 
@@ -175,7 +185,7 @@ for id in <все id>; do docker exec "$CID" curl -s "localhost:3000/status/$id"
 
 ## Если привязка упёрлась в passkey или 516
 
-Симптомы: `POST /initialize` или `/pair-code` возвращают 503 с `pairingBlocked: true`; в `/status` виден `pairingBlockReason`; в логах моста — `statusCode=428` во время привязки или `516` после `pair-success`, затем 401 на сохранённых creds.
+Симптомы: `POST /initialize` или `/pair-code` возвращают 503; в `/status` видны `pairingBlocked: true` и `pairingBlockReason`; в логах моста — `statusCode=428` во время привязки или `516` после `pair-success`, затем 401 на сохранённых creds.
 
 Что делать:
 
@@ -190,4 +200,4 @@ for id in <все id>; do docker exec "$CID" curl -s "localhost:3000/status/$id"
 
 Новые: `BRIDGE_BIND_ADDR` (по умолчанию `127.0.0.1`), `BRIDGE_API_SECRET` (по умолчанию равен `BRIDGE_WEBHOOK_SECRET`), `OFFLINE_WINDOW_HOURS` (12), `FORWARD_CONCURRENCY` (4), `MAX_RECONNECTS_PER_HOUR` (20), `SOCKET_CREATION_PER_MINUTE` (5), `COUNTRY_CODE` (`US`), `OUTBOX_RETENTION_DAYS` (7).
 
-В односервисной схеме (мост и API в одном контейнере) значения по умолчанию подходят: мост слушает `127.0.0.1:3000`, API ходит на `http://127.0.0.1:3000`.
+В односервисной схеме (мост и API в одном контейнере) значения по умолчанию подходят: мост слушает `127.0.0.1:3000`, API ходит на `http://127.0.0.1:3000`. `docker/start.sh` и `start_local.py` передают `X-Bridge-Secret` в `/restore-all`, если секрет задан.

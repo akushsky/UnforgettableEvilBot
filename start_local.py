@@ -393,9 +393,16 @@ class LocalDevelopmentServer:
         """Restore WhatsApp connections"""
         try:
             # Use httpx instead of urllib for better security
+            # The bridge requires the shared secret on every route except /health.
+            headers = {}
+            secret = getattr(settings, "BRIDGE_WEBHOOK_SECRET", "") or ""
+            if secret:
+                headers["X-Bridge-Secret"] = secret
             with httpx.Client(timeout=10.0) as client:
                 response = client.post(
-                    f"{settings.WHATSAPP_BRIDGE_URL}/restore-all", data=b""
+                    f"{settings.WHATSAPP_BRIDGE_URL}/restore-all",
+                    data=b"",
+                    headers=headers,
                 )
                 if response.status_code == 200:
                     self.log("🔄 Auto-reconnection initiated")
