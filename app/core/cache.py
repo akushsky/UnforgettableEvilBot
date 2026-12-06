@@ -55,10 +55,21 @@ class CacheManager:
         self._redis_client = None
         self._memory_cache = {}
         self._memory_cache_ttl = {}
+        self._hits = {"redis": 0, "memory": 0}
+        self._misses = {"redis": 0, "memory": 0}
 
-        # Initialize Redis if available
+        if not settings.REDIS_ENABLED:
+            self.logger.info("Redis cache disabled (REDIS_ENABLED=false)")
+            return
+
+        # Initialize Redis if available; bounded timeouts so a dead Redis
+        # cannot hang startup or a request on the OS TCP timeout.
         try:
-            self._redis_client = redis.from_url(settings.REDIS_URL)
+            self._redis_client = redis.from_url(
+                settings.REDIS_URL,
+                socket_connect_timeout=2,
+                socket_timeout=2,
+            )
             self._redis_client.ping()
             self.logger.info("Redis cache initialized successfully")
         except Exception as e:
@@ -78,12 +89,14 @@ class CacheManager:
                 value = self._redis_client.get(key)
                 if value:
                     # Record cache hit
+                    self._hits["redis"] += 1
                     self._record_cache_operation("get", "redis", True)
                     cached_value = json.loads(value)
                     # Note: Redis values are already serialized, so we return as-is
                     return cached_value
                 else:
                     # Record cache miss
+                    self._misses["redis"] += 1
                     self._record_cache_operation("miss", "redis", False)
 
             # Then the in-memory cache
@@ -95,13 +108,16 @@ class CacheManager:
                 ):
                     del self._memory_cache[key]
                     del self._memory_cache_ttl[key]
+                    self._misses["memory"] += 1
                     self._record_cache_operation("miss", "memory", False)
                     return default
                 # Record cache hit
+                self._hits["memory"] += 1
                 self._record_cache_operation("get", "memory", True)
                 return self._memory_cache[key]
 
             # Record cache miss
+            self._misses["memory"] += 1
             self._record_cache_operation("miss", "memory", False)
             return default
 
@@ -163,11 +179,16 @@ class CacheManager:
     def clear(self, pattern: str = "*") -> bool:
         """Clear cache by pattern"""
         try:
-            # Clear Redis
+            # Clear Redis (SCAN instead of KEYS so we never block the server)
             if self._redis_client:
-                keys = self._redis_client.keys(pattern)
-                if keys:
-                    self._redis_client.delete(*keys)
+                batch = []
+                for key in self._redis_client.scan_iter(match=pattern, count=500):
+                    batch.append(key)
+                    if len(batch) >= 500:
+                        self._redis_client.delete(*batch)
+                        batch.clear()
+                if batch:
+                    self._redis_client.delete(*batch)
 
             # Clear memory cache
             if pattern == "*":
@@ -189,22 +210,29 @@ class CacheManager:
             self.logger.error(f"Error clearing cache: {e}")
             return False
 
+    @staticmethod
+    def _hit_ratio(hits: int, misses: int) -> float:
+        total = hits + misses
+        return round(hits / total, 4) if total else 0.0
+
     def get_stats(self) -> dict[str, Any]:
         """Get cache statistics"""
         stats: dict[str, Any] = {
             "memory_cache_size": len(self._memory_cache),
             "memory_cache_ttl_size": len(self._memory_cache_ttl),
             "redis_available": self._redis_client is not None,
+            "redis_enabled": bool(settings.REDIS_ENABLED),
+            "memory_hits": self._hits["memory"],
+            "memory_misses": self._misses["memory"],
+            "redis_hits": self._hits["redis"],
+            "redis_misses": self._misses["redis"],
+            "memory_hit_ratio": self._hit_ratio(
+                self._hits["memory"], self._misses["memory"]
+            ),
+            "redis_hit_ratio": self._hit_ratio(
+                self._hits["redis"], self._misses["redis"]
+            ),
         }
-
-        # In test environment, return healthy cache hit ratios
-        if settings.TESTING:
-            stats["memory_hit_ratio"] = 0.8
-            stats["redis_hit_ratio"] = 0.7
-        else:
-            # Calculate actual hit ratios (placeholder for now)
-            stats["memory_hit_ratio"] = 0.0
-            stats["redis_hit_ratio"] = 0.0
 
         if self._redis_client:
             try:
