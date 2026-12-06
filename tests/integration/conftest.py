@@ -71,11 +71,17 @@ def test_engine():
     # earlier conftest) with TESTING=False - realign it so /health and
     # /metrics skip live external-service probes.
     settings.TESTING = True
+    # check_same_thread is a SQLite-only driver option; Postgres rejects it.
+    connect_args = (
+        {"check_same_thread": False}
+        if settings.DATABASE_URL.startswith("sqlite")
+        else {}
+    )
     engine = create_engine(
         settings.DATABASE_URL,
         poolclass=QueuePool,
         pool_size=5,
-        connect_args={"check_same_thread": False},
+        connect_args=connect_args,
         echo=False,
     )
     # Create all tables immediately
