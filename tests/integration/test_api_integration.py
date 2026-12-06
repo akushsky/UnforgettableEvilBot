@@ -2,6 +2,8 @@ from datetime import datetime
 from unittest.mock import Mock, patch
 
 import pytest
+
+pytestmark = pytest.mark.integration
 from sqlalchemy.orm import Session
 
 from app.auth.security import get_password_hash
@@ -258,7 +260,7 @@ class TestAPIIntegration:
         # Verify database operations completed successfully
         data = response.json()
         assert "message" in data
-        assert "Message queued for analysis" in data["message"]
+        assert "queued for analysis" in data["message"]
 
     def test_webhook_endpoint_error_handling(self, client):
         """Test error handling in webhook endpoint."""

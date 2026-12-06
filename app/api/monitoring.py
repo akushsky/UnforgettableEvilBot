@@ -1,4 +1,5 @@
 import time
+from datetime import UTC, datetime, timedelta
 
 import psutil
 from fastapi import APIRouter, Depends, HTTPException
@@ -7,7 +8,6 @@ from sqlalchemy import text
 
 from app.auth.admin_auth import get_admin_auth_dependency
 from app.core.alerts import alert_manager, check_system_health
-from app.core.async_processor import task_processor
 from app.core.cache import cache_manager
 from app.core.metrics import metrics_collector
 from app.core.openai_monitoring import openai_monitor
@@ -62,26 +62,23 @@ async def get_metrics():
             monitored_chats = db.execute(
                 text("SELECT COUNT(*) FROM monitored_chats WHERE is_active = true")
             ).scalar()
+            # Bind the cutoff in Python so the query runs on both Postgres and SQLite
+            cutoff_24h = datetime.now(UTC) - timedelta(hours=24)
             messages_24h = db.execute(
                 text(
-                    "SELECT COUNT(*) FROM whatsapp_messages WHERE created_at >= NOW() - INTERVAL '24 hours'"
-                )
+                    "SELECT COUNT(*) FROM whatsapp_messages WHERE created_at >= :cutoff"
+                ),
+                {"cutoff": cutoff_24h},
             ).scalar()
             digests_24h = db.execute(
-                text(
-                    "SELECT COUNT(*) FROM digest_logs WHERE created_at >= NOW() - INTERVAL '24 hours'"
-                )
+                text("SELECT COUNT(*) FROM digest_logs WHERE created_at >= :cutoff"),
+                {"cutoff": cutoff_24h},
             ).scalar()
 
         trace_manager.complete_span(span.span_id)
         trace_manager.complete_trace(trace_context.trace_id)
 
         scheduler = get_scheduler()
-        async_processor_status = (
-            "healthy"
-            if task_processor and getattr(task_processor, "running", False)
-            else "disabled"
-        )
 
         try:
             cpu_percent = psutil.cpu_percent(interval=0.1)
@@ -197,7 +194,6 @@ async def get_metrics():
                         "healthy" if scheduler and scheduler.is_running else "disabled"
                     ),
                     "metrics": "healthy" if metrics_collector else "disabled",
-                    "async_processor": async_processor_status,
                     "tracing": "healthy" if trace_manager else "disabled",
                     "alerts": "healthy" if alert_manager else "disabled",
                 },
