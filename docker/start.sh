@@ -17,6 +17,44 @@ bridge_curl() {
     fi
 }
 
+# Copy-truncate rotation for the shell-redirected logs: uvicorn (`> api.log`)
+# and tee (`-a bridge.log`) hold open file descriptors, so rename-rotating would
+# leave them appending to the rotated file forever. Keeps one generation (.1).
+# Every fallible step is guarded so a failure can never kill the supervisor
+# loop under `set -e`.
+rotate_log() {
+    local file="$1"
+    local max_bytes="${LOG_ROTATE_MAX_BYTES:-20971520}"
+    local size
+
+    # A non-integer threshold would make the -gt test below silently skip
+    # rotation forever; warn so the misconfiguration is visible in the logs.
+    if ! [[ $max_bytes =~ ^[0-9]+$ ]]; then
+        log "⚠️ Invalid LOG_ROTATE_MAX_BYTES='$max_bytes' (expected a non-negative integer), skipping rotation"
+        return 0
+    fi
+
+    [ -f "$file" ] || return 0
+
+    # wc -c is portable (the stat flags are not); BSD wc pads the number
+    # with spaces, which the arithmetic expansion below tolerates.
+    if ! size=$(wc -c < "$file" 2>/dev/null); then
+        log "⚠️ Could not read size of $file, skipping rotation"
+        return 0
+    fi
+
+    [ "$((size))" -gt "$max_bytes" ] 2>/dev/null || return 0
+
+    log "📦 Rotating $file ($size bytes > $max_bytes)"
+    if ! cp "$file" "$file.1"; then
+        log "⚠️ Could not copy $file to $file.1, skipping rotation"
+        return 0
+    fi
+    if ! : > "$file"; then
+        log "⚠️ Could not truncate $file after rotation"
+    fi
+}
+
 # Function for graceful shutdown
 cleanup() {
     log "📛 Shutting down services..."
@@ -75,6 +113,10 @@ log "📁 Session path: ${WHATSAPP_SESSION_PATH} (RESTORE_ON_START=${RESTORE_ON_
 # Create directories if they don't exist
 mkdir -p "${WHATSAPP_SESSION_PATH}"
 mkdir -p /app/logs
+
+# Trim logs carried over from a previous container run before writers open them
+rotate_log /app/logs/api.log
+rotate_log /app/logs/bridge.log
 
 # Start WhatsApp Bridge in background (file + container stdout for Coolify logs)
 log "🌉 Starting WhatsApp Bridge..."
@@ -157,6 +199,9 @@ while true; do
         fi
         API_PID=$!
     fi
+
+    rotate_log /app/logs/api.log
+    rotate_log /app/logs/bridge.log
 
     sleep 30
 done

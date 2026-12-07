@@ -5,6 +5,8 @@ the documented startup contract fails the suite instead of passing against a
 stale copy embedded in the test.
 """
 
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,50 @@ START_SCRIPT = Path(__file__).resolve().parents[2] / "docker" / "start.sh"
 @pytest.fixture(scope="module")
 def content() -> str:
     return START_SCRIPT.read_text(encoding="utf-8")
+
+
+def _extract_rotate_log(content: str) -> str:
+    """Return the `rotate_log() { ... }` block from the script text.
+
+    The block runs from the function header to the closing brace in column 0.
+    """
+    lines = content.split("\n")
+    start = next(i for i, line in enumerate(lines) if line.startswith("rotate_log() {"))
+    end = next(i for i in range(start + 1, len(lines)) if lines[i] == "}")
+    return "\n".join(lines[start : end + 1])
+
+
+def _run_rotate_log(
+    content: str, workdir: Path, target: Path, max_bytes: int | str
+) -> subprocess.CompletedProcess:
+    """Run the real rotate_log() under `set -e` in a stub script.
+
+    `workdir` must be writable (the stub script is written there); `target`
+    is the log file passed to rotate_log and may live in a read-only dir.
+    """
+    script = workdir / "rotate_stub.sh"
+    script.write_text(
+        "\n".join(
+            [
+                "#!/bin/bash",
+                "set -e",
+                'log() { echo "[stub] $1"; }',
+                "",
+                _extract_rotate_log(content),
+                "",
+                f"LOG_ROTATE_MAX_BYTES={max_bytes}",
+                'rotate_log "$1"',
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    return subprocess.run(
+        ["bash", str(script), str(target)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
 
 
 class TestStartupScript:
@@ -147,3 +193,125 @@ class TestStartupScript:
         assert api_ready_idx is not None
         assert restore_all_idx is not None
         assert api_ready_idx < restore_all_idx
+
+
+class TestRotateLogHelper:
+    """Content assertions for the copy-truncate rotation in start.sh."""
+
+    def test_rotate_log_helper_is_defined(self, content):
+        assert "rotate_log() {" in content
+
+    def test_rotation_is_copy_truncate_not_rename(self, content):
+        # Writers hold an open fd on the log, so it must be copied then
+        # truncated in place — renaming would orphan the writer's fd.
+        func = _extract_rotate_log(content)
+        assert 'cp "$file" "$file.1"' in func
+        assert ': > "$file"' in func
+        assert "mv " not in func
+
+    def test_threshold_is_env_overridable(self, content):
+        func = _extract_rotate_log(content)
+        assert '"${LOG_ROTATE_MAX_BYTES:-20971520}"' in func
+
+    def test_size_check_is_portable_wc(self, content):
+        func = _extract_rotate_log(content)
+        assert "wc -c <" in func
+        assert "stat -c" not in func
+        assert "stat -f" not in func
+
+    def test_fallible_commands_are_guarded_against_set_e(self, content):
+        func = _extract_rotate_log(content)
+        assert 'if ! size=$(wc -c < "$file" 2>/dev/null)' in func
+        assert 'if ! cp "$file" "$file.1"' in func
+        assert 'if ! : > "$file"' in func
+        assert '[ "$((size))" -gt "$max_bytes" ] 2>/dev/null || return 0' in func
+
+    def test_called_for_both_log_files(self, content):
+        # Once before the services start, once inside the supervisor loop.
+        assert content.count("rotate_log /app/logs/api.log") == 2
+        assert content.count("rotate_log /app/logs/bridge.log") == 2
+
+    def test_called_before_services_start(self, content):
+        mkdir_idx = content.index("mkdir -p /app/logs")
+        bridge_start_idx = content.index("node bridge.js")
+        for call in ("rotate_log /app/logs/api.log", "rotate_log /app/logs/bridge.log"):
+            assert mkdir_idx < content.index(call) < bridge_start_idx
+
+    def test_called_inside_supervisor_loop(self, content):
+        loop_start = content.index("while true; do")
+        loop_end = content.index("sleep 30", loop_start)
+        loop_body = content[loop_start:loop_end]
+        assert "rotate_log /app/logs/api.log" in loop_body
+        assert "rotate_log /app/logs/bridge.log" in loop_body
+
+
+class TestRotateLogBehaviour:
+    """Run the extracted rotate_log() under `set -e` with bash."""
+
+    def test_file_above_threshold_is_rotated(self, content, tmp_path):
+        target = tmp_path / "api.log"
+        payload = "x" * 4096
+        target.write_text(payload, encoding="utf-8")
+
+        result = _run_rotate_log(content, tmp_path, target, max_bytes=1024)
+
+        assert result.returncode == 0, result.stderr
+        assert (tmp_path / "api.log.1").read_text(encoding="utf-8") == payload
+        assert target.read_text(encoding="utf-8") == ""
+
+    def test_file_below_threshold_is_untouched(self, content, tmp_path):
+        target = tmp_path / "api.log"
+        target.write_text("small", encoding="utf-8")
+
+        result = _run_rotate_log(content, tmp_path, target, max_bytes=1024)
+
+        assert result.returncode == 0, result.stderr
+        assert target.read_text(encoding="utf-8") == "small"
+        assert not (tmp_path / "api.log.1").exists()
+
+    def test_previous_generation_is_overwritten(self, content, tmp_path):
+        target = tmp_path / "bridge.log"
+        payload = "y" * 4096
+        target.write_text(payload, encoding="utf-8")
+        (tmp_path / "bridge.log.1").write_text("ancient", encoding="utf-8")
+
+        result = _run_rotate_log(content, tmp_path, target, max_bytes=1024)
+
+        assert result.returncode == 0, result.stderr
+        assert (tmp_path / "bridge.log.1").read_text(encoding="utf-8") == payload
+        generations = [p.name for p in tmp_path.glob("bridge.log.*")]
+        assert generations == ["bridge.log.1"]
+
+    def test_non_numeric_max_bytes_warns_and_skips(self, content, tmp_path):
+        # A typo like "20MB" must not silently disable rotation: the helper
+        # warns through log(), leaves the file alone, and still exits 0 so
+        # the supervisor loop survives under `set -e`.
+        target = tmp_path / "api.log"
+        payload = "x" * 4096
+        target.write_text(payload, encoding="utf-8")
+
+        result = _run_rotate_log(content, tmp_path, target, max_bytes="not-a-number")
+
+        assert result.returncode == 0, result.stderr
+        assert "LOG_ROTATE_MAX_BYTES" in result.stdout
+        assert "not-a-number" in result.stdout
+        assert target.read_text(encoding="utf-8") == payload
+        assert not (tmp_path / "api.log.1").exists()
+
+    def test_failed_rotation_does_not_abort(self, content, tmp_path):
+        # An unwritable directory makes the copy fail; with `set -e` the
+        # script must still exit 0 so the supervisor loop would continue.
+        logdir = tmp_path / "logs"
+        logdir.mkdir()
+        target = logdir / "api.log"
+        payload = "z" * 4096
+        target.write_text(payload, encoding="utf-8")
+        os.chmod(logdir, 0o555)
+        try:
+            result = _run_rotate_log(content, tmp_path, target, max_bytes=1024)
+        finally:
+            os.chmod(logdir, 0o755)
+
+        assert result.returncode == 0, result.stderr
+        assert target.read_text(encoding="utf-8") == payload
+        assert not (logdir / "api.log.1").exists()
