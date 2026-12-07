@@ -1,3 +1,4 @@
+import base64
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
@@ -13,6 +14,7 @@ from app.dependencies import get_openai_service, get_telegram_service
 from app.models.database import MonitoredChat, User, WhatsAppMessage
 from app.models.schemas import WhatsAppConnectionWebhook, WhatsAppMessageWebhook
 from config.logging_config import get_logger
+from config.settings import settings
 
 logger = get_logger(__name__)
 
@@ -469,6 +471,31 @@ def _close_unanalysable_message(message_id: str) -> None:
         logger.error(f"Failed to close out unanalysable message {message_id}: {e}")
 
 
+async def _describe_media(message: WhatsAppMessageWebhook) -> str | None:
+    """Describe or transcribe the media attached to a webhook message.
+
+    Media bytes are never stored, so a failed description cannot be retried:
+    None means the caller falls back to analysing the caption alone. The
+    base64 payload is never logged.
+    """
+    media = message.media
+    if media is None:
+        return None
+
+    try:
+        media_bytes = base64.b64decode(media.base64, validate=True)
+        openai_service = get_openai_service()
+        if media.kind == "image":
+            return await openai_service.describe_image(media_bytes, media.mimeType)
+        return await openai_service.transcribe_audio(media_bytes, media.mimeType)
+    except Exception as e:
+        logger.error(
+            f"Failed to describe {media.kind} media for message "
+            f"{message.messageId} (mime={media.mimeType}, size={media.size}): {e}"
+        )
+        return None
+
+
 async def analyze_and_save_message(
     message: WhatsAppMessageWebhook,
     chat_db_id: int,
@@ -482,7 +509,24 @@ async def analyze_and_save_message(
         sanitized_content = SecurityValidators.sanitize_message_text(
             message.content, max_length=MAX_CONTENT_LENGTH
         )
-        if not sanitized_content or sanitized_content == EMPTY_CONTENT_PLACEHOLDER:
+        caption = (
+            "" if sanitized_content == EMPTY_CONTENT_PLACEHOLDER else sanitized_content
+        )
+
+        media_description = ""
+        if message.media is not None and settings.MEDIA_DESCRIPTION_ENABLED:
+            media_description = await _describe_media(message) or ""
+
+        if media_description:
+            media_note = f"[медиа: {media_description}]"
+            analysis_text = f"{caption}\n{media_note}" if caption else media_note
+        else:
+            analysis_text = caption
+
+        analysis_text = SecurityValidators.sanitize_message_text(
+            analysis_text, max_length=MAX_CONTENT_LENGTH
+        )
+        if not analysis_text:
             logger.info(
                 f"Message {message.messageId} has no analysable text - "
                 "closing it out of the digest queue"
@@ -493,7 +537,7 @@ async def analyze_and_save_message(
         openai_service = get_openai_service()
         chat_name = message.chatName or ""
         ai_importance = await openai_service.analyze_message_importance(
-            sanitized_content,
+            analysis_text,
             f"Чат: {SecurityValidators.sanitize_input(chat_name, max_length=100)}, Тип: {message.chatType}",
         )
 
@@ -518,13 +562,16 @@ async def analyze_and_save_message(
                     sender=SecurityValidators.sanitize_input(
                         (message.senderPn or message.sender) or "", max_length=100
                     ),
-                    content=sanitized_content,
+                    content=analysis_text,
                     timestamp=_parse_timestamp(message.timestamp),
                     has_media=message.hasMedia,
                     is_processed=False,
                 )
                 db.add(stored_message)
 
+            # The analysed text (caption plus media description, when the
+            # bridge sent media) is what the digest shows.
+            stored_message.content = analysis_text
             stored_message.importance_score = final_importance
             stored_message.ai_analyzed = True
 

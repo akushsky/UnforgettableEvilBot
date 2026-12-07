@@ -1,3 +1,4 @@
+import base64
 from typing import Any
 
 import openai
@@ -38,6 +39,8 @@ class OpenAIClient(BaseService):
     # Short calls (importance scoring asks for one digit) still need a floor,
     # or the model has nothing left for the visible answer.
     REASONING_MIN_COMPLETION_TOKENS = 256
+    # Image descriptions are asked for 1-3 sentences, so a small budget.
+    MEDIA_DESCRIBE_MAX_TOKENS = 300
     # Tried in order when a model rejects the requested effort: GPT-5 accepts
     # "minimal", GPT-6 Luna/Terra accept "none", GPT-6.2 Sol starts at "low".
     EFFORT_FALLBACKS = ("none", "low", "medium")
@@ -189,6 +192,164 @@ class OpenAIClient(BaseService):
 
             self.logger.error(f"OpenAI API request failed: {e}")
             raise
+
+    async def describe_image(
+        self, image_bytes: bytes, mime_type: str, prompt: str | None = None
+    ) -> str:
+        """Describe an image through a vision-capable chat model.
+
+        Tries OPENAI_VISION_MODEL (empty falls back to OPENAI_IMPORTANCE_MODEL)
+        first; when the API rejects the call because that model does not accept
+        image input, retries once with OPENAI_MODEL. Returns the stripped
+        description, or "" when the model answered nothing.
+        """
+        data_url = (
+            f"data:{mime_type};base64,{base64.b64encode(image_bytes).decode('ascii')}"
+        )
+        content_parts: list[dict] = []
+        if prompt:
+            content_parts.append({"type": "text", "text": prompt})
+        content_parts.append({"type": "image_url", "image_url": {"url": data_url}})
+        messages = [{"role": "user", "content": content_parts}]
+
+        candidates = [
+            self.resolve_model(
+                settings.OPENAI_VISION_MODEL or settings.OPENAI_IMPORTANCE_MODEL
+            )
+        ]
+        fallback = self.resolve_model(settings.OPENAI_MODEL)
+        if fallback != candidates[0]:
+            candidates.append(fallback)
+
+        response = None
+        used_model = candidates[0]
+        for i, used_model in enumerate(candidates):
+            kwargs: dict = {"model": used_model, "messages": messages}
+            if self.is_reasoning_model(used_model):
+                kwargs["max_completion_tokens"] = max(
+                    self.MEDIA_DESCRIBE_MAX_TOKENS * self.REASONING_TOKEN_MULTIPLIER,
+                    self.REASONING_MIN_COMPLETION_TOKENS,
+                )
+                effort: str | None = "low"
+            else:
+                kwargs["max_tokens"] = self.MEDIA_DESCRIBE_MAX_TOKENS
+                kwargs["temperature"] = settings.OPENAI_TEMPERATURE
+                effort = None
+
+            try:
+                response = await self._create_with_effort_fallback(kwargs, effort)
+                break
+            except Exception as e:
+                # A BadRequestError about image input means the model simply
+                # cannot see images — the fallback model may still answer.
+                if (
+                    isinstance(e, openai.BadRequestError)
+                    and "image" in str(e).lower()
+                    and i < len(candidates) - 1
+                ):
+                    logger.warning(
+                        f"Model {used_model} rejected image input: {e}; "
+                        f"trying {candidates[i + 1]}"
+                    )
+                    continue
+                openai_monitor.record_request(
+                    model=used_model,
+                    input_tokens=0,
+                    output_tokens=0,
+                    success=False,
+                    error=str(e),
+                )
+                self.logger.error(f"OpenAI image description failed: {e}")
+                raise
+
+        if response is None:
+            # Unreachable: the last candidate raises instead of continuing.
+            raise RuntimeError("No vision model candidate produced a response")
+
+        content = response.choices[0].message.content or ""
+        content = content.strip()
+
+        if response.usage:
+            openai_monitor.record_request(
+                model=used_model,
+                input_tokens=response.usage.prompt_tokens,
+                output_tokens=response.usage.completion_tokens,
+                success=True,
+            )
+            self.log_operation(
+                "openai_request",
+                {"model": used_model, "tokens_used": response.usage.total_tokens},
+            )
+        else:
+            openai_monitor.record_request(
+                model=used_model,
+                input_tokens=0,
+                output_tokens=0,
+                success=True,
+            )
+            self.log_operation(
+                "openai_request", {"model": used_model, "tokens_used": 0}
+            )
+
+        logger.info(f"Image described by model {used_model}")
+        return content
+
+    async def transcribe_audio(self, audio_bytes: bytes, mime_type: str) -> str:
+        """Transcribe a voice message through the audio transcription endpoint.
+
+        Returns the stripped transcript, or "" when the API answered nothing.
+        """
+        model = self.resolve_model(settings.OPENAI_TRANSCRIBE_MODEL)
+        # OpenAI wants a filename: derive the extension from the MIME subtype
+        # (audio/ogg; codecs=opus -> voice.ogg).
+        extension = mime_type.split("/", 1)[-1].split(";", 1)[0].strip() or "bin"
+        filename = f"voice.{extension}"
+
+        try:
+            response = await self.client.audio.transcriptions.create(
+                model=model,
+                file=(filename, audio_bytes, mime_type),
+            )
+        except Exception as e:
+            openai_monitor.record_request(
+                model=model,
+                input_tokens=0,
+                output_tokens=0,
+                success=False,
+                error=str(e),
+            )
+            self.logger.error(f"OpenAI audio transcription failed: {e}")
+            raise
+
+        usage = getattr(response, "usage", None)
+        if usage:
+            input_tokens = getattr(
+                usage, "input_tokens", getattr(usage, "prompt_tokens", 0)
+            )
+            output_tokens = getattr(
+                usage, "output_tokens", getattr(usage, "completion_tokens", 0)
+            )
+            total_tokens = getattr(
+                usage,
+                "total_tokens",
+                (input_tokens or 0) + (output_tokens or 0),
+            )
+        else:
+            input_tokens = output_tokens = total_tokens = 0
+
+        openai_monitor.record_request(
+            model=model,
+            input_tokens=input_tokens or 0,
+            output_tokens=output_tokens or 0,
+            success=True,
+        )
+        self.log_operation(
+            "openai_request",
+            {"model": model, "tokens_used": total_tokens or 0},
+        )
+
+        logger.info(f"Audio transcribed by model {model}")
+        return (getattr(response, "text", "") or "").strip()
 
     async def validate_input(self, data: Any) -> bool:
         """Validate input data for OpenAI"""

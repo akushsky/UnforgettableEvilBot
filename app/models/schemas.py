@@ -1,6 +1,9 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
+
+from config.settings import settings
 
 
 class UserCreate(BaseModel):
@@ -90,6 +93,29 @@ class WhatsAppConnectionWebhook(BaseModel):
     clientInfo: dict | None = None
 
 
+class WhatsAppMediaWebhook(BaseModel):
+    """Media attachment the bridge decoded to base64 for description.
+
+    Never log ``base64``: it is the raw media bytes and is dropped after the
+    description attempt — it is not persisted anywhere.
+    """
+
+    kind: Literal["image", "audio"]
+    mimeType: str
+    base64: str
+    size: int = Field(ge=0)
+
+    @field_validator("size")
+    @classmethod
+    def validate_size(cls, v):
+        """Reject payloads above MEDIA_MAX_BYTES before bytes are decoded"""
+        if v > settings.MEDIA_MAX_BYTES:
+            raise ValueError(
+                f"media size {v} exceeds MEDIA_MAX_BYTES ({settings.MEDIA_MAX_BYTES})"
+            )
+        return v
+
+
 class WhatsAppMessageWebhook(BaseModel):
     """WhatsApp message webhook schema"""
 
@@ -108,6 +134,7 @@ class WhatsAppMessageWebhook(BaseModel):
     hasMedia: bool = False
     fromMe: bool | None = None
     type: str | None = None
+    media: WhatsAppMediaWebhook | None = None
 
     @field_validator("timestamp")
     @classmethod

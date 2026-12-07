@@ -42,13 +42,21 @@ class MessageAnalyzer(BaseService):
         "Форматирование:\n"
         "— Используй эмодзи-индикаторы важности (🔴🟡🟢) строго по данным, "
         "не меняя уровень.\n"
-        "— Не придумывай информацию, которой нет в сообщениях."
+        "— Не придумывай информацию, которой нет в сообщениях.\n"
+        "— Пометка [медиа: ...] — это автоматическое описание фотографии "
+        "или расшифровка голосового сообщения."
     )
 
     _TRANSLATION_SYSTEM_PROMPT = (
         "Ты — переводчик с иврита на русский для русскоязычной семьи в Израиле. "
         "Переводи естественно, не дословно. "
         "Имена собственные транслитерируй на русский."
+    )
+
+    _DESCRIBE_IMAGE_PROMPT = (
+        "Опиши это изображение из семейного или школьного чата в 1-3 предложениях. "
+        "Если на изображении виден текст (объявление, расписание, даты, время, "
+        "имена) — перескажи его содержание."
     )
 
     def __init__(self, client: OpenAIClient):
@@ -241,6 +249,20 @@ parentheses are escaped.
             {"chats_count": len(chat_messages), "total_messages": total_messages},
         )
         return digest
+
+    async def describe_image(self, image_bytes: bytes, mime_type: str) -> str:
+        """Describe a chat image; "" when the model answered nothing."""
+        description = await self.client.describe_image(
+            image_bytes, mime_type, prompt=self._DESCRIBE_IMAGE_PROMPT
+        )
+        self.log_operation("image_description", {"size_bytes": len(image_bytes)})
+        return description.strip() if description else ""
+
+    async def transcribe_audio(self, audio_bytes: bytes, mime_type: str) -> str:
+        """Transcribe a voice message; "" when the API answered nothing."""
+        transcript = await self.client.transcribe_audio(audio_bytes, mime_type)
+        self.log_operation("audio_transcription", {"size_bytes": len(audio_bytes)})
+        return transcript.strip() if transcript else ""
 
     async def translate_to_russian(self, text: str) -> str:
         """Translate text to Russian"""

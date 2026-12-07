@@ -59,6 +59,19 @@ class Settings:
         self.OPENAI_MAX_TOKENS = int(os.getenv("OPENAI_MAX_TOKENS", "1000"))
         self.OPENAI_TEMPERATURE = float(os.getenv("OPENAI_TEMPERATURE", "0.3"))
 
+        # Media understanding: the bridge can attach base64 image/audio to a
+        # message webhook; the API describes or transcribes it so the message
+        # can be scored and reach the digest. Media bytes are never stored.
+        self.MEDIA_DESCRIPTION_ENABLED = (
+            os.getenv("MEDIA_DESCRIPTION_ENABLED", "true").lower() == "true"
+        )
+        self.MEDIA_MAX_BYTES = int(os.getenv("MEDIA_MAX_BYTES", "8388608"))
+        # Vision model for image descriptions. Empty means "use
+        # OPENAI_IMPORTANCE_MODEL"; when the API reports that model cannot take
+        # image input the client retries with OPENAI_MODEL.
+        self.OPENAI_VISION_MODEL = os.getenv("OPENAI_VISION_MODEL", "")
+        self.OPENAI_TRANSCRIBE_MODEL = os.getenv("OPENAI_TRANSCRIBE_MODEL", "whisper-1")
+
         # Telegram
         self.TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
         # Disable SSL verification in DEBUG mode

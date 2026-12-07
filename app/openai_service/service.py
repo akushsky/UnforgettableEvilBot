@@ -159,6 +159,36 @@ class OpenAIService(BaseService):
                 "Digest creation failed due to AI service issues", cause=e
             ) from e
 
+    async def describe_image(self, image_bytes: bytes, mime_type: str) -> str | None:
+        """Describe an image; None when the AI service failed."""
+
+        async def _describe():
+            """Describe."""
+            return await self.analyzer.describe_image(image_bytes, mime_type)
+
+        try:
+            return await self.circuit_breaker.call(
+                lambda: self._retry_with_backoff(self._with_rate_limiting, _describe)
+            )
+        except (RateLimitExceeded, CircuitBreakerOpenError, Exception) as e:
+            self.logger.error(f"Error describing image (with circuit breaker): {e}")
+            return None
+
+    async def transcribe_audio(self, audio_bytes: bytes, mime_type: str) -> str | None:
+        """Transcribe a voice message; None when the AI service failed."""
+
+        async def _transcribe():
+            """Transcribe."""
+            return await self.analyzer.transcribe_audio(audio_bytes, mime_type)
+
+        try:
+            return await self.circuit_breaker.call(
+                lambda: self._retry_with_backoff(self._with_rate_limiting, _transcribe)
+            )
+        except (RateLimitExceeded, CircuitBreakerOpenError, Exception) as e:
+            self.logger.error(f"Error transcribing audio (with circuit breaker): {e}")
+            return None
+
     async def translate_to_russian(self, text: str) -> str:
         """Translate text to Russian"""
 
