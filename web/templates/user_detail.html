@@ -221,7 +221,7 @@
                         <button class="btn btn-info" data-bs-toggle="modal" data-bs-target="#cleanupSettingsModal">
                             <i class="fas fa-cogs"></i> Настройки системы
                         </button>
-                        <button class="btn btn-outline-info ms-2" onclick="runManualCleanup()">
+                        <button class="btn btn-outline-info ms-2 manual-cleanup-btn">
                             <i class="fas fa-broom"></i> Очистить сейчас
                         </button>
                     </div>
@@ -458,9 +458,9 @@
                         <div id="whatsapp-phones-list" class="mb-2">
                             {% for phone in whatsapp_phones %}
                                 <div class="d-flex align-items-center mb-2 phone-item" data-phone-id="{{ phone.id }}">
-                                    <input type="text" class="form-control me-2" name="phone_numbers[]"
+                                    <input type="text" class="form-control me-2" name="phone_numbers"
                                            value="{{ phone.phone_number }}" placeholder="+1234567890">
-                                    <input type="text" class="form-control me-2" name="phone_display_names[]"
+                                    <input type="text" class="form-control me-2" name="phone_display_names"
                                            value="{{ phone.display_name or '' }}" placeholder="Отображаемое имя">
                                     <button type="button" class="btn btn-outline-danger btn-sm" onclick="removePhone(this)">
                                         <i class="fas fa-trash"></i>
@@ -713,7 +713,7 @@ async function generateQRCode() {
             startLiveQRRefresh();
             startQRCodeMonitoring();
         } else if (result.pairing_blocked) {
-            showError(result.pairing_block_reason || 'Привязка заблокирована WhatsApp. Попробуйте позже.');
+            showError(result.pairing_block_reason || 'Привязка заблокирована WhatsApp. Попробуйте позже.', { pairingReset: true });
         } else if (result.status === 'pending' || result.status === 'success') {
             // Клиент инициализирован, ждем QR-код
             showWaitingForQR();
@@ -864,12 +864,20 @@ function startQRCodeCheck() {
             const response = await fetch(`/admin/users/{{ user.id }}/qr/check`);
             const result = await response.json();
 
-            if (result.status === 'ready' && result.qr_code) {
+            if (result.pairing_blocked) {
+                clearInterval(qrCheckInterval);
+                qrCheckInterval = null;
+                showError(result.pairing_block_reason || 'Привязка заблокирована WhatsApp. Попробуйте позже.', { pairingReset: true });
+            } else if (result.status === 'ready' && result.qr_code) {
                 displayQRCode(result.qr_code, result.timestamp);
                 clearInterval(qrCheckInterval);
                 qrCheckInterval = null;
                 startLiveQRRefresh();
                 startQRCodeMonitoring();
+            } else if (result.status === 'error') {
+                clearInterval(qrCheckInterval);
+                qrCheckInterval = null;
+                showError(result.message || 'Ошибка получения QR-кода');
             } else if (attempts >= maxAttempts) {
                 // Тайм-аут
                 clearInterval(qrCheckInterval);
@@ -926,13 +934,13 @@ function startQRCodeMonitoring() {
 
             if (result.pairing_stopped) {
                 clearPairingTimers();
-                showError(result.pairing_stop_reason || 'Привязка остановлена. Начните заново.');
+                showError(result.pairing_stop_reason || 'Привязка остановлена. Начните заново.', { pairingReset: true });
                 return;
             }
 
             if (result.pairing_blocked) {
                 clearPairingTimers();
-                showError(result.pairing_block_reason || 'Привязка заблокирована WhatsApp. Попробуйте позже.');
+                showError(result.pairing_block_reason || 'Привязка заблокирована WhatsApp. Попробуйте позже.', { pairingReset: true });
                 return;
             }
 
@@ -1039,19 +1047,45 @@ function showSuccessConnection() {
     `;
 }
 
-function showError(message) {
+function showError(message, options) {
     const container = document.getElementById('qr-container');
+    const resetButton = options && options.pairingReset ? `
+                <button class="btn btn-warning reset-pairing-btn" type="button">
+                    <i class="fas fa-broom"></i> Сбросить состояние привязки
+                </button>` : '';
     container.innerHTML = `
         <div class="py-4">
             <i class="fas fa-exclamation-triangle fa-4x text-danger mb-3"></i>
             <h6 class="text-danger">Ошибка генерации QR-кода</h6>
             <p class="text-muted" id="qr-error-message"></p>
-            <button class="btn btn-outline-primary" onclick="generateQRCode()">
-                <i class="fas fa-retry"></i> Попробовать снова
-            </button>
+            <div class="d-flex gap-2 justify-content-center flex-wrap">
+                <button class="btn btn-outline-primary" onclick="generateQRCode()">
+                    <i class="fas fa-retry"></i> Попробовать снова
+                </button>
+                ${resetButton}
+            </div>
         </div>
     `;
     container.querySelector('#qr-error-message').textContent = message;
+}
+
+async function resetPairingState() {
+    if (!confirm('Состояние привязки будет сброшено: папка сессии WhatsApp удаляется, потребуется новый QR-код. Продолжить?')) {
+        return;
+    }
+    try {
+        const response = await fetch(`/admin/users/${USER_ID}/whatsapp/cleanup`, {
+            method: 'POST'
+        });
+        const result = await response.json();
+        if (result.status === 'success') {
+            generateQRCode();
+        } else {
+            showError(result.message || 'Не удалось сбросить состояние привязки.', { pairingReset: true });
+        }
+    } catch (error) {
+        showError('Ошибка сброса состояния привязки: ' + error.message, { pairingReset: true });
+    }
 }
 
 function animateProgressBar() {
@@ -1177,6 +1211,16 @@ document.addEventListener('click', function (event) {
     const viewDigestBtn = event.target.closest('.view-digest-btn');
     if (viewDigestBtn) {
         viewDigestContent(viewDigestBtn.dataset.digestId);
+        return;
+    }
+    const cleanupBtn = event.target.closest('.manual-cleanup-btn');
+    if (cleanupBtn) {
+        runManualCleanup(cleanupBtn);
+        return;
+    }
+    const resetBtn = event.target.closest('.reset-pairing-btn');
+    if (resetBtn) {
+        resetPairingState();
     }
 });
 
@@ -1388,14 +1432,30 @@ async function saveCleanupSettings(event) {
     }
 }
 
-async function runManualCleanup() {
-    const button = event.target;
+async function runManualCleanup(button) {
+    if (!button) return;
     const originalText = button.innerHTML;
 
     button.disabled = true;
     button.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Очистка...';
 
     try {
+        let confirmText = 'Будут удалены устаревшие данные (сообщения, дайджесты, системные логи) согласно настройкам хранения. Отменить нельзя.';
+        try {
+            const statsResponse = await fetch('/admin/storage/stats');
+            const statsResult = await statsResponse.json();
+            const preview = statsResult.preview || (statsResult.storage_stats && statsResult.storage_stats.preview);
+            if (preview) {
+                confirmText = `Будет удалено: ${preview.messages_to_delete || 0} сообщений старше ${preview.retention_hours || 0} ч, ${preview.digests_to_delete || 0} дайджестов, ${preview.system_logs_to_delete || 0} записей логов. Отменить нельзя.`;
+            }
+        } catch (statsError) {
+            console.error('Failed to load cleanup preview:', statsError);
+        }
+
+        if (!confirm(confirmText)) {
+            return;
+        }
+
         const response = await fetch('/admin/storage/cleanup', {
             method: 'POST'
         });
@@ -1555,9 +1615,9 @@ function addPhone() {
     const phoneItem = document.createElement('div');
     phoneItem.className = 'd-flex align-items-center mb-2 phone-item';
     phoneItem.innerHTML = `
-        <input type="text" class="form-control me-2" name="phone_numbers[]"
+        <input type="text" class="form-control me-2" name="phone_numbers"
                placeholder="+1234567890">
-        <input type="text" class="form-control me-2" name="phone_display_names[]"
+        <input type="text" class="form-control me-2" name="phone_display_names"
                placeholder="Отображаемое имя">
         <button type="button" class="btn btn-outline-danger btn-sm" onclick="removePhone(this)">
             <i class="fas fa-trash"></i>
@@ -1618,6 +1678,45 @@ function editChatName(chatId, currentName) {
 
     // Показываем модальное окно
     modal.show();
+}
+
+const SETTINGS_ERROR_MESSAGES = {
+    invalid_interval: 'Недопустимый интервал дайджеста.',
+    invalid_phone: 'Некорректный номер телефона — используйте международный формат, например +9725XXXXXXXX.',
+    invalid_preference: 'Недопустимый способ доставки дайджестов.'
+};
+
+function showDismissibleAlert(type, message) {
+    const alertEl = document.createElement('div');
+    alertEl.className = `alert alert-${type} alert-dismissible fade show`;
+    alertEl.setAttribute('role', 'alert');
+    const text = document.createElement('span');
+    text.textContent = message;
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'btn-close';
+    closeBtn.setAttribute('data-bs-dismiss', 'alert');
+    alertEl.appendChild(text);
+    alertEl.appendChild(closeBtn);
+    const container = document.querySelector('.container-fluid');
+    (container || document.body).prepend(alertEl);
+}
+
+function handleSettingsErrorParam() {
+    const code = new URLSearchParams(window.location.search).get('error');
+    if (!code) return;
+    showDismissibleAlert('danger', SETTINGS_ERROR_MESSAGES[code] || 'Не удалось сохранить настройки. Проверьте данные и попробуйте ещё раз.');
+    const modalEl = document.getElementById('settingsModal');
+    if (modalEl && window.bootstrap) {
+        new bootstrap.Modal(modalEl).show();
+    }
+    history.replaceState({}, '', window.location.pathname);
+}
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', handleSettingsErrorParam);
+} else {
+    handleSettingsErrorParam();
 }
 
 // Обработчик отправки формы редактирования названия чата

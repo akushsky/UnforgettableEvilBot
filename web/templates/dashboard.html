@@ -435,7 +435,7 @@
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Закрыть</button>
-                    <button type="button" class="btn btn-warning" onclick="runCleanup()">
+                    <button type="button" class="btn btn-warning run-cleanup-btn">
                         <i class="fas fa-broom me-2"></i>Выполнить очистку
                     </button>
                 </div>
@@ -444,6 +444,7 @@
     </div>
 
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="/static/js/session-guard.js"></script>
     <script>
         function escapeHtml(value) {
             return String(value).replace(/[&<>"']/g, function (ch) {
@@ -744,6 +745,16 @@
 
                     if (data.status === 'success') {
                         const stats = data.storage_stats;
+                        const preview = data.preview || (stats && stats.preview) || null;
+                        const messagesPreview = preview
+                            ? `К удалению: ${escapeHtml(preview.messages_to_delete || 0)} (старше ${escapeHtml(preview.retention_hours || 0)} ч)`
+                            : `Старых (>7д): ${escapeHtml(stats.old_messages_7_days || 0)}`;
+                        const digestsPreview = preview
+                            ? `К удалению: ${escapeHtml(preview.digests_to_delete || 0)}`
+                            : `Старых (>30д): ${escapeHtml(stats.old_digests_30_days || 0)}`;
+                        const logsPreview = preview
+                            ? `К удалению: ${escapeHtml(preview.system_logs_to_delete || 0)}`
+                            : 'Всего системных логов';
                         let html = `
                             <div class="row">
                                 <div class="col-12 mb-3">
@@ -764,7 +775,7 @@
                                             <h3 class="text-primary">${escapeHtml(stats.total_messages || 0)}</h3>
                                             <p class="text-muted">Всего сообщений</p>
                                             <small class="text-muted">
-                                                Старых (>7д): ${escapeHtml(stats.old_messages_7_days || 0)}
+                                                ${messagesPreview}
                                             </small>
                                         </div>
                                     </div>
@@ -779,7 +790,7 @@
                                             <h3 class="text-success">${escapeHtml(stats.total_digests || 0)}</h3>
                                             <p class="text-muted">Всего дайджестов</p>
                                             <small class="text-muted">
-                                                Старых (>30д): ${escapeHtml(stats.old_digests_30_days || 0)}
+                                                ${digestsPreview}
                                             </small>
                                         </div>
                                     </div>
@@ -794,7 +805,7 @@
                                             <h3 class="text-warning">${escapeHtml(stats.total_system_logs || 0)}</h3>
                                             <p class="text-muted">Всего логов</p>
                                             <small class="text-muted">
-                                                Всего системных логов
+                                                ${logsPreview}
                                             </small>
                                         </div>
                                     </div>
@@ -833,15 +844,40 @@
                 });
         }
 
+        // Delegated click handler: event.target may be the <i> inside the
+        // button, so always resolve the real button via closest().
+        document.addEventListener('click', function (event) {
+            const cleanupBtn = event.target.closest('.run-cleanup-btn');
+            if (cleanupBtn) {
+                runCleanup(cleanupBtn);
+            }
+        });
+
         // Function to run cleanup
-        async function runCleanup() {
-            const button = event.target;
+        async function runCleanup(button) {
+            if (!button) return;
             const originalText = button.innerHTML;
 
             button.disabled = true;
             button.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Очистка...';
 
             try {
+                let confirmText = 'Будут удалены устаревшие данные (сообщения, дайджесты, системные логи) согласно настройкам хранения. Отменить нельзя.';
+                try {
+                    const statsResponse = await fetch('/admin/storage/stats');
+                    const statsResult = await statsResponse.json();
+                    const preview = statsResult.preview || (statsResult.storage_stats && statsResult.storage_stats.preview);
+                    if (preview) {
+                        confirmText = `Будет удалено: ${preview.messages_to_delete || 0} сообщений старше ${preview.retention_hours || 0} ч, ${preview.digests_to_delete || 0} дайджестов, ${preview.system_logs_to_delete || 0} записей логов. Отменить нельзя.`;
+                    }
+                } catch (statsError) {
+                    console.error('Failed to load cleanup preview:', statsError);
+                }
+
+                if (!confirm(confirmText)) {
+                    return;
+                }
+
                 const response = await fetch('/admin/storage/cleanup', {
                     method: 'POST'
                 });
