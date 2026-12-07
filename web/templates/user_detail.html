@@ -120,7 +120,7 @@
                     </div>
                     <div class="col-md-4 text-end">
                         <button class="btn btn-warning"
-                                onclick="generateImmediateDigest({{ user.id }})"
+                                onclick="generateImmediateDigest(USER_ID)"
                                 {% if not can_generate_digest %}disabled{% endif %}
                                 id="generate-digest-btn">
                             <i class="fas fa-bolt"></i> Сформировать дайджест
@@ -370,15 +370,15 @@
                                         <div class="d-flex align-items-center">
                                             {% if chat.custom_name %}
                                                 <span class="text-primary fw-bold">{{ chat.custom_name }}</span>
-                                                <button type="button" class="btn btn-sm btn-outline-primary ms-2"
-                                                        onclick="editChatName({{ chat.id }}, '{{ chat.custom_name }}')"
+                                                <button type="button" class="btn btn-sm btn-outline-primary ms-2 edit-chat-name-btn"
+                                                        data-chat-id="{{ chat.id }}" data-current-name="{{ chat.custom_name }}"
                                                         title="Изменить альтернативное название">
                                                     <i class="fas fa-edit"></i>
                                                 </button>
                                             {% else %}
                                                 <span class="text-muted">Не задано</span>
-                                                <button type="button" class="btn btn-sm btn-outline-success ms-2"
-                                                        onclick="editChatName({{ chat.id }}, '')"
+                                                <button type="button" class="btn btn-sm btn-outline-success ms-2 edit-chat-name-btn"
+                                                        data-chat-id="{{ chat.id }}" data-current-name=""
                                                         title="Добавить альтернативное название">
                                                     <i class="fas fa-plus"></i>
                                                 </button>
@@ -663,6 +663,19 @@ let progressMonitorInterval = null;
 let qrShownAt = null;
 const QR_TTL_SECONDS = 20;
 const USER_ID = {{ user.id }};
+const USERNAME = {{ user.username | tojson }};
+
+function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, function (ch) {
+        return {
+            '&': '&amp;',
+            '<': '&lt;',
+            '>': '&gt;',
+            '"': '&quot;',
+            "'": '&#39;'
+        }[ch];
+    });
+}
 
 function clearPairingTimers() {
     if (qrCheckInterval) { clearInterval(qrCheckInterval); qrCheckInterval = null; }
@@ -729,7 +742,7 @@ function displayQRCode(qrCodeDataUrl, timestamp) {
     container.innerHTML = `
         <div class="qr-code-display">
             <div class="mb-3">
-                <img id="qr-image" src="${qrCodeDataUrl}" alt="WhatsApp QR Code"
+                <img id="qr-image" src="${escapeHtml(qrCodeDataUrl)}" alt="WhatsApp QR Code"
                      class="img-fluid border rounded shadow"
                      style="max-width: 256px; max-height: 256px;">
             </div>
@@ -1032,12 +1045,13 @@ function showError(message) {
         <div class="py-4">
             <i class="fas fa-exclamation-triangle fa-4x text-danger mb-3"></i>
             <h6 class="text-danger">Ошибка генерации QR-кода</h6>
-            <p class="text-muted">${message}</p>
+            <p class="text-muted" id="qr-error-message"></p>
             <button class="btn btn-outline-primary" onclick="generateQRCode()">
                 <i class="fas fa-retry"></i> Попробовать снова
             </button>
         </div>
     `;
+    container.querySelector('#qr-error-message').textContent = message;
 }
 
 function animateProgressBar() {
@@ -1077,16 +1091,16 @@ async function requestPairingCode() {
             const pretty = String(result.code).replace(/(.{4})/g, '$1 ').trim();
             resultEl.innerHTML = `
                 <div class="alert alert-success">
-                    <div class="display-6 fw-bold mb-2">${pretty}</div>
+                    <div class="display-6 fw-bold mb-2">${escapeHtml(pretty)}</div>
                     <p class="mb-0">В WhatsApp: Связанные устройства → Связать по номеру телефона → введите этот код</p>
                 </div>
             `;
             startQRCodeMonitoring();
         } else {
-            resultEl.innerHTML = `<div class="alert alert-danger">${result.message || 'Не удалось получить код'}</div>`;
+            resultEl.innerHTML = `<div class="alert alert-danger">${escapeHtml(result.message || 'Не удалось получить код')}</div>`;
         }
     } catch (e) {
-        resultEl.innerHTML = `<div class="alert alert-danger">${e.message}</div>`;
+        resultEl.innerHTML = `<div class="alert alert-danger">${escapeHtml(e.message)}</div>`;
     }
 }
 
@@ -1117,12 +1131,11 @@ function showToast(message, type = 'info') {
     toast.setAttribute('role', 'alert');
     toast.innerHTML = `
         <div class="d-flex">
-            <div class="toast-body">
-                ${message}
-            </div>
+            <div class="toast-body"></div>
             <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button>
         </div>
     `;
+    toast.querySelector('.toast-body').textContent = message;
 
     // Добавляем в контейнер
     let container = document.getElementById('toast-container');
@@ -1148,6 +1161,24 @@ function showToast(message, type = 'info') {
 
 // Имена уже отслеживаемых чатов: chat_id -> отображаемое имя
 const monitoredChatNames = {{ monitored_chat_names | tojson }};
+
+// Содержимое дайджестов: digest id -> текст. Заполняется при рендере истории,
+// чтобы текст никогда не попадал в HTML-атрибуты или inline-обработчики.
+const digestContentById = new Map();
+
+// Делегированные обработчики: данные читаются из data-атрибутов, а не из
+// inline-обработчиков с интерполяцией.
+document.addEventListener('click', function (event) {
+    const editChatBtn = event.target.closest('.edit-chat-name-btn');
+    if (editChatBtn) {
+        editChatName(editChatBtn.dataset.chatId, editChatBtn.dataset.currentName || '');
+        return;
+    }
+    const viewDigestBtn = event.target.closest('.view-digest-btn');
+    if (viewDigestBtn) {
+        viewDigestContent(viewDigestBtn.dataset.digestId);
+    }
+});
 
 // Остальные функции...
 async function loadAvailableChats() {
@@ -1175,9 +1206,9 @@ async function loadAvailableChats() {
                         <div class="d-flex align-items-center">
                             <i class="fas ${icon} me-2"></i>
                             <div>
-                                <strong>${chat.name}</strong>
-                                ${isMonitored && monitoredName !== chat.name ? `<br><small class="text-muted">отслеживается как «${monitoredName}»</small>` : ''}
-                                <br><small class="text-muted">${chat.id}</small>
+                                <strong>${escapeHtml(chat.name)}</strong>
+                                ${isMonitored && monitoredName !== chat.name ? `<br><small class="text-muted">отслеживается как «${escapeHtml(monitoredName)}»</small>` : ''}
+                                <br><small class="text-muted">${escapeHtml(chat.id)}</small>
                             </div>
                         </div>
                         <div class="d-flex align-items-center">
@@ -1211,10 +1242,10 @@ async function loadAvailableChats() {
         } else if (result.status === 'success' && result.chats.length === 0) {
             container.innerHTML = '<div class="text-center py-3"><i class="fas fa-info-circle text-muted"></i><p class="text-muted">Чатов не найдено</p></div>';
         } else {
-            container.innerHTML = `<div class="alert alert-danger"><i class="fas fa-exclamation-circle"></i> ${result.message}</div>`;
+            container.innerHTML = `<div class="alert alert-danger"><i class="fas fa-exclamation-circle"></i> ${escapeHtml(result.message)}</div>`;
         }
     } catch (error) {
-        container.innerHTML = `<div class="alert alert-danger"><i class="fas fa-exclamation-circle"></i> Ошибка загрузки: ${error.message}</div>`;
+        container.innerHTML = `<div class="alert alert-danger"><i class="fas fa-exclamation-circle"></i> Ошибка загрузки: ${escapeHtml(error.message)}</div>`;
     }
 }
 
@@ -1420,13 +1451,14 @@ async function loadDigestsHistory() {
                     <div class="mb-3">
                         <div class="alert alert-info">
                             <i class="fas fa-info-circle"></i>
-                            <strong>История дайджестов пользователя {{ user.username }}</strong><br>
+                            <strong>История дайджестов пользователя ${escapeHtml(USERNAME)}</strong><br>
                             Всего дайджестов: <strong>${result.total}</strong>
                         </div>
                     </div>
                     <div class="row">
                 `;
 
+                digestContentById.clear();
                 digests.forEach((digest, index) => {
                     const date = new Date(digest.created_at).toLocaleString('ru-RU');
                     const sent = digest.telegram_sent || digest.whatsapp_sent;
@@ -1434,6 +1466,7 @@ async function loadDigestsHistory() {
                     const statusIcon = sent ? 'check-circle' : 'times-circle';
                     const statusText = sent ? 'Отправлен' : 'Не отправлен';
 
+                    digestContentById.set(String(digest.id), digest.digest_content || '');
                     html += `
                         <div class="col-md-6 mb-3">
                             <div class="card border-${status}">
@@ -1455,7 +1488,7 @@ async function loadDigestsHistory() {
                                         <span class="badge bg-${status}">${statusText}</span>
                                     </div>
                                     <div class="mt-3">
-                                        <button class="btn btn-sm btn-outline-primary" onclick="viewDigestContent('${digest.id}', \`${digest.digest_content.replace(/`/g, '\\`')}\`)">
+                                        <button class="btn btn-sm btn-outline-primary view-digest-btn" data-digest-id="${digest.id}">
                                             <i class="fas fa-eye"></i> Просмотреть содержимое
                                         </button>
                                     </div>
@@ -1473,7 +1506,7 @@ async function loadDigestsHistory() {
             contentDiv.innerHTML = `
                 <div class="alert alert-danger">
                     <i class="fas fa-exclamation-triangle"></i>
-                    <strong>Ошибка загрузки дайджестов:</strong> ${errorMessage}
+                    <strong>Ошибка загрузки дайджестов:</strong> ${escapeHtml(errorMessage)}
                 </div>
             `;
         }
@@ -1482,16 +1515,17 @@ async function loadDigestsHistory() {
         contentDiv.innerHTML = `
             <div class="alert alert-danger">
                 <i class="fas fa-exclamation-triangle"></i>
-                <strong>Ошибка загрузки дайджестов:</strong> ${error.message}
+                <strong>Ошибка загрузки дайджестов:</strong> ${escapeHtml(error.message)}
             </div>
         `;
     }
 }
 
-function viewDigestContent(digestId, content) {
+function viewDigestContent(digestId) {
     const modal = new bootstrap.Modal(document.getElementById('digestContentModal'));
     document.getElementById('digestContentTitle').textContent = `Содержимое дайджеста #${digestId}`;
-    document.getElementById('digestContentBody').textContent = content;
+    document.getElementById('digestContentBody').textContent =
+        digestContentById.get(String(digestId)) || '';
     modal.show();
 }
 

@@ -104,16 +104,16 @@
                                                 <i class="fas fa-eye"></i>
                                             </a>
                                             {% if not user.whatsapp_connected %}
-                                                <button class="btn btn-sm btn-outline-success" onclick="connectWhatsApp({{ user.id }})" title="Подключить WhatsApp">
+                                                <button class="btn btn-sm btn-outline-success connect-whatsapp-btn" data-user-id="{{ user.id }}" title="Подключить WhatsApp">
                                                     <i class="fab fa-whatsapp"></i>
                                                 </button>
                                             {% endif %}
                                             {% if user.is_active %}
-                                                <button class="btn btn-sm btn-outline-warning" onclick="suspendUser({{ user.id }}, '{{ user.username }}')" title="Приостановить пользователя">
+                                                <button class="btn btn-sm btn-outline-warning suspend-user-btn" data-user-id="{{ user.id }}" data-username="{{ user.username }}" title="Приостановить пользователя">
                                                     <i class="fas fa-pause"></i>
                                                 </button>
                                             {% else %}
-                                                <button class="btn btn-sm btn-outline-success" onclick="resumeUser({{ user.id }}, '{{ user.username }}')" title="Возобновить пользователя">
+                                                <button class="btn btn-sm btn-outline-success resume-user-btn" data-user-id="{{ user.id }}" data-username="{{ user.username }}" title="Возобновить пользователя">
                                                     <i class="fas fa-play"></i>
                                                 </button>
                                             {% endif %}
@@ -276,6 +276,42 @@ let connectionMonitorInterval = null;
 let qrShownAt = null;
 const QR_TTL_SECONDS = 20;
 
+function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, function (ch) {
+        return {
+            '&': '&amp;',
+            '<': '&lt;',
+            '>': '&gt;',
+            '"': '&quot;',
+            "'": '&#39;'
+        }[ch];
+    });
+}
+
+// Делегированные обработчики: id и имя пользователя читаются из data-атрибутов,
+// а не из inline-обработчиков с интерполяцией.
+document.addEventListener('click', function (event) {
+    const connectBtn = event.target.closest('.connect-whatsapp-btn');
+    if (connectBtn) {
+        connectWhatsApp(Number(connectBtn.dataset.userId), connectBtn);
+        return;
+    }
+    const retryBtn = event.target.closest('.retry-connect-btn');
+    if (retryBtn) {
+        connectWhatsApp(currentUserId, retryBtn);
+        return;
+    }
+    const suspendBtn = event.target.closest('.suspend-user-btn');
+    if (suspendBtn) {
+        suspendUser(Number(suspendBtn.dataset.userId), suspendBtn.dataset.username || '');
+        return;
+    }
+    const resumeBtn = event.target.closest('.resume-user-btn');
+    if (resumeBtn) {
+        resumeUser(Number(resumeBtn.dataset.userId), resumeBtn.dataset.username || '');
+    }
+});
+
 function clearPairingTimers() {
     if (qrCheckInterval) { clearInterval(qrCheckInterval); qrCheckInterval = null; }
     if (qrRefreshInterval) { clearInterval(qrRefreshInterval); qrRefreshInterval = null; }
@@ -298,10 +334,11 @@ function togglePassword() {
     }
 }
 
-async function connectWhatsApp(userId) {
+async function connectWhatsApp(userId, button) {
     currentUserId = userId;
-    const button = (typeof event !== 'undefined' && event && event.target)
-        ? event.target.closest('button') : null;
+    if (!button && typeof event !== 'undefined' && event && event.target) {
+        button = event.target.closest('button');
+    }
     const originalContent = button ? button.innerHTML : null;
 
     if (button) {
@@ -364,7 +401,7 @@ function displayQRCode(qrCodeDataUrl, timestamp) {
     container.innerHTML = `
         <div class="qr-code-display">
             <div class="mb-3">
-                <img id="qr-image" src="${qrCodeDataUrl}" alt="WhatsApp QR Code"
+                <img id="qr-image" src="${escapeHtml(qrCodeDataUrl)}" alt="WhatsApp QR Code"
                      class="img-fluid border rounded shadow"
                      style="max-width: 256px; max-height: 256px;">
             </div>
@@ -468,12 +505,13 @@ function showError(message) {
         <div class="py-4">
             <i class="fas fa-exclamation-triangle fa-3x text-danger mb-3"></i>
             <h5>Ошибка</h5>
-            <p class="text-danger">${message}</p>
-            <button class="btn btn-primary" onclick="connectWhatsApp(${currentUserId})">
+            <p class="text-danger" id="qr-error-message"></p>
+            <button class="btn btn-primary retry-connect-btn">
                 <i class="fas fa-redo"></i> Начать заново
             </button>
         </div>
     `;
+    container.querySelector('#qr-error-message').textContent = message;
 }
 
 function startQRCodeCheck() {
@@ -605,16 +643,16 @@ async function requestPairingCode() {
             const pretty = String(result.code).replace(/(.{4})/g, '$1 ').trim();
             resultEl.innerHTML = `
                 <div class="alert alert-success">
-                    <div class="display-6 fw-bold mb-2">${pretty}</div>
+                    <div class="display-6 fw-bold mb-2">${escapeHtml(pretty)}</div>
                     <p class="mb-0">В WhatsApp: Связанные устройства → Связать по номеру телефона → введите этот код</p>
                 </div>
             `;
             startQRCodeMonitoring();
         } else {
-            resultEl.innerHTML = `<div class="alert alert-danger">${result.message || 'Не удалось получить код'}</div>`;
+            resultEl.innerHTML = `<div class="alert alert-danger">${escapeHtml(result.message || 'Не удалось получить код')}</div>`;
         }
     } catch (e) {
-        resultEl.innerHTML = `<div class="alert alert-danger">${e.message}</div>`;
+        resultEl.innerHTML = `<div class="alert alert-danger">${escapeHtml(e.message)}</div>`;
     }
 }
 
@@ -703,9 +741,10 @@ function showAlert(type, message) {
     alertContainer.className = `alert alert-${type} alert-dismissible fade show position-fixed`;
     alertContainer.style.cssText = 'top: 20px; right: 20px; z-index: 9999; min-width: 300px;';
     alertContainer.innerHTML = `
-        ${message}
+        <span class="alert-message"></span>
         <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
     `;
+    alertContainer.querySelector('.alert-message').textContent = message;
 
     document.body.appendChild(alertContainer);
 

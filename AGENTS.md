@@ -23,6 +23,7 @@ WhatsApp Web → Node Baileys bridge (:3000) → FastAPI (:9876)
 ```bash
 # Unit tests (fast, SQLite + mocks — default for agents)
 pytest tests/unit/ -v -m "not integration"
+cd web && npm test   # admin UI XSS tests (jsdom)
 
 # Integration / e2e (SQLite fixtures; docker-compose.test.yml provides a real DB if wanted)
 pytest tests/ -v -m "integration or e2e"

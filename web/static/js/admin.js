@@ -127,21 +127,31 @@ class AdminPanel {
 
     showToast(message, type = 'info') {
         const toastId = 'toast-' + Date.now();
-        const toastHtml = `
-            <div class="toast align-items-center text-white bg-${type}" role="alert" id="${toastId}">
-                <div class="d-flex">
-                    <div class="toast-body">
-                        ${message}
-                    </div>
-                    <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button>
-                </div>
-            </div>
-        `;
+
+        const toastElement = document.createElement('div');
+        toastElement.className = `toast align-items-center text-white bg-${type}`;
+        toastElement.setAttribute('role', 'alert');
+        toastElement.id = toastId;
+
+        const flex = document.createElement('div');
+        flex.className = 'd-flex';
+
+        const body = document.createElement('div');
+        body.className = 'toast-body';
+        body.textContent = message;
+
+        const closeButton = document.createElement('button');
+        closeButton.type = 'button';
+        closeButton.className = 'btn-close btn-close-white me-2 m-auto';
+        closeButton.setAttribute('data-bs-dismiss', 'toast');
+
+        flex.appendChild(body);
+        flex.appendChild(closeButton);
+        toastElement.appendChild(flex);
 
         const container = document.getElementById('toast-container');
-        container.insertAdjacentHTML('beforeend', toastHtml);
+        container.appendChild(toastElement);
 
-        const toastElement = document.getElementById(toastId);
         const toast = new bootstrap.Toast(toastElement, { delay: 5000 });
         toast.show();
 

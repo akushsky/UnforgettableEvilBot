@@ -1,0 +1,12 @@
+{
+  "name": "whatsapp-digest-admin-ui",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Admin UI XSS regression tests (jsdom)",
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  },
+  "devDependencies": {
+    "jsdom": "^26.1.0"
+  }
+}
