@@ -109,11 +109,65 @@ class TestOpenAIMonitor:
 
         cost = self.monitor.calculate_cost("unknown-model", input_tokens, output_tokens)
 
-        # Should use gpt-4o-mini as fallback
+        # Should use gpt-6-luna as fallback
+        expected_cost = (input_tokens / 1000) * 0.0001 + (output_tokens / 1000) * 0.0005
+        assert cost == expected_cost
+
+    def test_calculate_cost_gpt6_luna(self):
+        """Test exact cost for gpt-6-luna ($0.10/$0.50 per 1M tokens)"""
+        cost = self.monitor.calculate_cost("gpt-6-luna", 1_000_000, 1_000_000)
+        assert cost == 0.60
+
+    def test_calculate_cost_gpt61_terra(self):
+        """Test exact cost for gpt-6.1-terra ($1/$5 per 1M tokens)"""
+        cost = self.monitor.calculate_cost("gpt-6.1-terra", 1_000_000, 1_000_000)
+        assert cost == 6.0
+
+    def test_calculate_cost_gpt62_sol(self):
+        """Test exact cost for gpt-6.2-sol ($2/$10 per 1M tokens)"""
+        cost = self.monitor.calculate_cost("gpt-6.2-sol", 1_000_000, 1_000_000)
+        assert cost == 12.0
+
+    def test_calculate_cost_dated_snapshots(self):
+        """Dated snapshot names resolve to the base model's pricing"""
+        input_tokens = 2000
+        output_tokens = 1000
+
+        for base, snapshot in [
+            ("gpt-6-luna", "gpt-6-luna-2026-11-01"),
+            ("gpt-6.1-terra", "gpt-6.1-terra-2026-11-01"),
+            ("gpt-6.2-sol", "gpt-6.2-sol-2026-11-01"),
+            ("gpt-4o-mini", "gpt-4o-mini-2024-07-18"),
+        ]:
+            assert self.monitor.calculate_cost(
+                snapshot, input_tokens, output_tokens
+            ) == self.monitor.calculate_cost(base, input_tokens, output_tokens)
+
+    def test_calculate_cost_prefix_boundary(self):
+        """gpt-4o-mini snapshots must not resolve to the shorter gpt-4o key"""
+        input_tokens = 1000
+        output_tokens = 1000
+
+        cost = self.monitor.calculate_cost(
+            "gpt-4o-mini-2024-07-18", input_tokens, output_tokens
+        )
+
         expected_cost = (input_tokens / 1000) * 0.00015 + (
             output_tokens / 1000
         ) * 0.0006
+        gpt4o_cost = (input_tokens / 1000) * 0.005 + (output_tokens / 1000) * 0.015
         assert cost == expected_cost
+        assert cost != gpt4o_cost
+
+    def test_calculate_cost_unknown_model_logs_warning(self):
+        """Unknown models fall back to gpt-6-luna rates and log a warning"""
+        with patch("app.core.openai_monitoring.logger") as mock_logger:
+            cost = self.monitor.calculate_cost("unknown-model-9000", 1000, 500)
+
+        expected_cost = (1000 / 1000) * 0.0001 + (500 / 1000) * 0.0005
+        assert cost == expected_cost
+        mock_logger.warning.assert_called_once()
+        assert "gpt-6-luna" in mock_logger.warning.call_args[0][0]
 
     @patch("app.core.openai_monitoring.get_db_session")
     @patch("app.core.openai_monitoring.repository_factory")

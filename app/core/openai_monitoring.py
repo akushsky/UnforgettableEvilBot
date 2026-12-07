@@ -28,8 +28,20 @@ class OpenAIMetrics:
 class OpenAIMonitor:
     """Monitor for OpenAI API usage and costs"""
 
-    # OpenAI pricing per 1K tokens (as of 2024)
+    # OpenAI pricing per 1K tokens (as of 2026-12-07)
     PRICING = {
+        "gpt-6-luna": {
+            "input": 0.0001,
+            "output": 0.0005,
+        },  # $0.10 / 1M input, $0.50 / 1M output
+        "gpt-6.1-terra": {
+            "input": 0.001,
+            "output": 0.005,
+        },  # $1.00 / 1M input, $5.00 / 1M output
+        "gpt-6.2-sol": {
+            "input": 0.002,
+            "output": 0.01,
+        },  # $2.00 / 1M input, $10.00 / 1M output
         "gpt-4o": {
             "input": 0.005,
             "output": 0.015,
@@ -172,13 +184,23 @@ class OpenAIMonitor:
         self, model: str, input_tokens: int, output_tokens: int
     ) -> float:
         """Calculate cost for token usage"""
-        if model not in self.PRICING:
-            logger.warning(
-                f"Unknown model pricing for {model}, using gpt-4o-mini as fallback"
+        pricing = self.PRICING.get(model)
+        if pricing is None:
+            # Dated snapshots like gpt-6.2-sol-2026-11-01 resolve to the
+            # longest key that prefixes the name on a '-' boundary, so
+            # gpt-4o-mini-2024-07-18 matches gpt-4o-mini, not gpt-4o.
+            prefix = max(
+                (key for key in self.PRICING if model.startswith(key + "-")),
+                key=len,
+                default=None,
             )
-            model = "gpt-4o-mini"
-
-        pricing = self.PRICING[model]
+            if prefix is not None:
+                pricing = self.PRICING[prefix]
+            else:
+                logger.warning(
+                    f"Unknown model pricing for {model}, using gpt-6-luna as fallback"
+                )
+                pricing = self.PRICING["gpt-6-luna"]
         input_cost = (input_tokens / 1000) * pricing["input"]
         output_cost = (output_tokens / 1000) * pricing["output"]
 
