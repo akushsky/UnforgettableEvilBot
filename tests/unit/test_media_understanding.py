@@ -1,5 +1,6 @@
 import base64
 from contextlib import contextmanager
+from typing import cast
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
@@ -14,6 +15,7 @@ from app.auth.webhook_auth import verify_bridge_secret
 from app.database.connection import get_db
 from app.models.database import WhatsAppMessage
 from app.models.schemas import WhatsAppMediaWebhook, WhatsAppMessageWebhook
+from app.openai_service.analyzer import MessageAnalyzer, is_meaningful_transcript
 from app.openai_service.client import OpenAIClient
 from config.settings import settings
 from tests.unit.conftest import create_test_user
@@ -111,6 +113,20 @@ def _openai_client() -> OpenAIClient:
     with patch("app.openai_service.client.settings") as mock_settings:
         mock_settings.OPENAI_API_KEY = "test-api-key"
         return OpenAIClient()
+
+
+def _real_transcriber_service(transcript: str, importance: int = 4):
+    """Mock OpenAI service whose transcribe_audio runs the real analyzer filter.
+
+    The Whisper answer is canned, but MessageAnalyzer.transcribe_audio —
+    including the silence-hallucination filter — executes for real.
+    """
+    client = Mock()
+    client.transcribe_audio = AsyncMock(return_value=transcript)
+    analyzer = MessageAnalyzer(client)
+    service = _openai_service(importance=importance)
+    service.transcribe_audio = analyzer.transcribe_audio
+    return service
 
 
 class TestMediaSchema:
@@ -381,6 +397,67 @@ class TestTranscribeAudio:
         )
 
 
+class TestMeaningfulTranscript:
+    """Silence hallucinations are not meaningful; real speech is"""
+
+    @pytest.mark.parametrize(
+        "transcript",
+        [
+            "завтра собрание в 18:00, не забудьте",
+            "מחר אין בית ספר בגלל הערכת מצב",
+            "принеси тетради по математике",
+            # Single short Hebrew/Russian words still carry meaning
+            "הדס",
+            "собрание",
+            "you see, the meeting moved",
+        ],
+    )
+    def test_real_speech_is_meaningful(self, transcript):
+        assert is_meaningful_transcript(transcript) is True
+
+    @pytest.mark.parametrize(
+        "transcript",
+        [
+            "",
+            "   ",
+            "you",
+            "You.",
+            "Thank you!",
+            "Спасибо.",
+            "תודה",
+            "...",
+            "bye",
+            "OK",
+            "שלום!",
+        ],
+    )
+    def test_silence_hallucination_is_not_meaningful(self, transcript):
+        assert is_meaningful_transcript(transcript) is False
+
+
+class TestTranscribeAudioHallucination:
+    """Analyzer drops silence hallucinations before the webhook sees them"""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("transcript", ["you", "  Thank you!  ", "Спасибо.", ""])
+    async def test_hallucinated_transcript_returns_empty(self, transcript):
+        client = Mock()
+        client.transcribe_audio = AsyncMock(return_value=transcript)
+        analyzer = MessageAnalyzer(client)
+
+        assert await analyzer.transcribe_audio(b"OggS", "audio/ogg") == ""
+
+    @pytest.mark.asyncio
+    async def test_real_transcript_returns_stripped(self):
+        client = Mock()
+        client.transcribe_audio = AsyncMock(return_value="  завтра собрание в 18:00  ")
+        analyzer = MessageAnalyzer(client)
+
+        result = await analyzer.transcribe_audio(b"OggS", "audio/ogg")
+
+        assert result == "завтра собрание в 18:00"
+
+
 class TestAnalyzeAndSaveMessageMedia:
     """Media description feeds the stored analysis text"""
 
@@ -477,6 +554,68 @@ class TestAnalyzeAndSaveMessageMedia:
         analysis_arg = openai_service.analyze_message_importance.await_args[0][0]
         assert analysis_arg == "[медиа: завтра собрание в 18:00]"
         assert stored.content == "[медиа: завтра собрание в 18:00]"
+
+    @pytest.mark.asyncio
+    async def test_hallucinated_transcript_without_caption_closes_out(self):
+        """A silence hallucination leaves no analysable text: today's close-out"""
+        db = Mock(spec=Session)
+        stored = _stored_message(content="[media]")
+        repo_factory = _mock_repositories(existing_message=stored)
+        openai_service = _real_transcriber_service("you")
+        message = _make_webhook_message(
+            content="",
+            hasMedia=True,
+            media=_image_media(kind="audio", mimeType="audio/ogg", base64=OGG_B64),
+        )
+
+        with (
+            patch("app.api.whatsapp_webhooks.repository_factory", repo_factory),
+            patch(
+                "app.database.connection.get_db_session",
+                lambda: _fake_db_session(db),
+            ),
+            patch(
+                "app.api.whatsapp_webhooks.get_openai_service",
+                return_value=openai_service,
+            ),
+        ):
+            await analyze_and_save_message(message, 42, "1")
+
+        openai_service.analyze_message_importance.assert_not_awaited()
+        assert "[медиа" not in (stored.content or "")
+        assert cast("bool", stored.is_processed) is True
+        assert cast("bool", stored.ai_analyzed) is False
+
+    @pytest.mark.asyncio
+    async def test_hallucinated_transcript_with_caption_keeps_caption_only(self):
+        """Hallucinated transcript drops out; the caption is scored alone"""
+        db = Mock(spec=Session)
+        stored = _stored_message()
+        repo_factory = _mock_repositories(existing_message=stored)
+        openai_service = _real_transcriber_service("Thank you!")
+        message = _make_webhook_message(
+            content="слушай голосовое",
+            hasMedia=True,
+            media=_image_media(kind="audio", mimeType="audio/ogg", base64=OGG_B64),
+        )
+
+        with (
+            patch("app.api.whatsapp_webhooks.repository_factory", repo_factory),
+            patch(
+                "app.database.connection.get_db_session",
+                lambda: _fake_db_session(db),
+            ),
+            patch(
+                "app.api.whatsapp_webhooks.get_openai_service",
+                return_value=openai_service,
+            ),
+        ):
+            await analyze_and_save_message(message, 42, "1")
+
+        analysis_arg = openai_service.analyze_message_importance.await_args[0][0]
+        assert analysis_arg == "слушай голосовое"
+        assert stored.content == "слушай голосовое"
+        assert "[медиа" not in stored.content
 
     @pytest.mark.asyncio
     async def test_media_failure_falls_back_to_caption(self):

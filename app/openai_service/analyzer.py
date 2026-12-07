@@ -17,6 +17,38 @@ IMPORTANCE_MAX_TOKENS = 16
 # message matters, and defaulting to 3 flooded digests with noise.
 UNPARSEABLE_IMPORTANCE = 1
 
+# Whisper hallucinates these on silence or pure noise (a one-second silent WAV
+# returned "you" on 2026-12-07), and a voice note that really says only
+# "thanks" or "bye" has no digest value either. Compared after normalization:
+# lowercase with punctuation and whitespace removed.
+SILENCE_HALLUCINATIONS = frozenset(
+    {
+        "you",
+        "thankyou",
+        "thanks",
+        "bye",
+        "goodbye",
+        "ok",
+        "okay",
+        "спасибо",
+        "благодарю",
+        "субтитры",
+        "пожалуйста",
+        "תודה",
+        "שלום",
+    }
+)
+
+
+def is_meaningful_transcript(text: str) -> bool:
+    """Whether a Whisper transcript is worth storing as a media description.
+
+    Empty or whitespace-only text and known silence hallucinations are not
+    meaningful; everything else is, including single Hebrew or Russian words.
+    """
+    normalized = "".join(char for char in text.lower() if char.isalnum())
+    return bool(normalized) and normalized not in SILENCE_HALLUCINATIONS
+
 
 class MessageAnalyzer(BaseService):
     """Message analyzer - only importance analysis and digest creation"""
@@ -259,10 +291,11 @@ parentheses are escaped.
         return description.strip() if description else ""
 
     async def transcribe_audio(self, audio_bytes: bytes, mime_type: str) -> str:
-        """Transcribe a voice message; "" when the API answered nothing."""
+        """Transcribe a voice message; "" when nothing meaningful was heard."""
         transcript = await self.client.transcribe_audio(audio_bytes, mime_type)
         self.log_operation("audio_transcription", {"size_bytes": len(audio_bytes)})
-        return transcript.strip() if transcript else ""
+        transcript = transcript.strip() if transcript else ""
+        return transcript if is_meaningful_transcript(transcript) else ""
 
     async def translate_to_russian(self, text: str) -> str:
         """Translate text to Russian"""
