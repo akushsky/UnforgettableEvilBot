@@ -1,3 +1,37 @@
+// data-action dispatcher: elements declare data-action="functionName" and may
+// carry data-args='[1, "x"]' — a JSON array of static literal arguments. A
+// data-action element without data-args is passed itself as the only argument.
+// This replaces inline on* handlers so a strict script-src CSP can hold.
+function dispatchDataAction(event) {
+    const el =
+        event.target && event.target.closest
+            ? event.target.closest('[data-action]')
+            : null;
+    if (!el) {
+        return;
+    }
+    const fn = window[el.dataset.action];
+    if (typeof fn !== 'function') {
+        return;
+    }
+    let args = [el];
+    if (el.dataset.args !== undefined) {
+        try {
+            args = JSON.parse(el.dataset.args);
+        } catch (error) {
+            console.error('data-action: invalid data-args JSON', error);
+            return;
+        }
+        if (!Array.isArray(args)) {
+            args = [el];
+        }
+    }
+    fn.apply(null, args);
+}
+
+document.addEventListener('click', dispatchDataAction);
+document.addEventListener('change', dispatchDataAction);
+
 // Shared toast notifications: text only — the message is always assigned via
 // textContent, never through innerHTML.
 function showToast(message, type = 'info') {

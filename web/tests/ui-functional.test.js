@@ -53,35 +53,34 @@ const DASHBOARD_DOM = `
   </button>
 `;
 
-function extractInlineScript(
-  templateName,
-  { monitoredChatNames = {}, username = 'testuser' } = {}
-) {
-  const html = fs.readFileSync(path.join(TEMPLATES_DIR, templateName), 'utf8');
-  const blockStart = html.indexOf('{% block scripts %}');
-  const start = html.indexOf('<script>', blockStart);
-  const end = html.indexOf('</script>', start);
-  assert.ok(start !== -1 && end !== -1, `${templateName}: inline script not found`);
-  let code = html.slice(start + '<script>'.length, end);
-  code = code
-    .replace(
-      /\{\{\s*monitored_chat_names\s*\|\s*tojson\s*\}\}/g,
-      JSON.stringify(monitoredChatNames)
-    )
-    .replace(
-      /\{\{\s*user\.username\s*\|\s*tojson\s*\}\}/g,
-      JSON.stringify(username)
-    )
-    .replace(/\{\{\s*user\.id\s*\}\}/g, '7')
-    .replace(/\{\{\s*user\.username\s*\}\}/g, username);
-  assert.ok(!/\{\{/.test(code), `${templateName}: unsubstituted {{ }} left in script`);
+// Page logic lives in web/static/js/; server values reach it through the
+// <script type="application/json" id="page-data"> block rendered by the
+// template. The CSP now forbids inline scripts entirely.
+const PAGE_SCRIPTS = {
+  'dashboard.html': 'dashboard.js',
+  'users.html': 'users.js',
+  'user_detail.html': 'user_detail.js',
+};
+
+function loadPageScript(templateName) {
+  const file = PAGE_SCRIPTS[templateName];
+  assert.ok(file, `${templateName}: no page script mapping`);
+  const code = fs.readFileSync(
+    path.join(WEB_DIR, 'static', 'js', file),
+    'utf8'
+  );
+  assert.ok(!/\{\{/.test(code), `${file}: unsubstituted {{ }} left in script`);
   return code;
 }
 
-// dashboard.html extends base.html and puts its page code in
-// {% block scripts %} like every other admin page.
-function extractDashboardScript() {
-  return extractInlineScript('dashboard.html');
+// The values user_detail.html renders into #page-data for user id 7.
+function userDetailPageData(overrides = {}) {
+  return {
+    user_id: 7,
+    username: 'testuser',
+    monitored_chat_names: {},
+    ...overrides,
+  };
 }
 
 function makeBootstrapStub() {
@@ -110,9 +109,13 @@ function makeBootstrapStub() {
   };
 }
 
-function makeDom(bodyHtml, { url = 'https://admin.test/', timers = 'manual' } = {}) {
+function makeDom(bodyHtml, { url = 'https://admin.test/', timers = 'manual', pageData } = {}) {
+  const dataBlock =
+    pageData !== undefined
+      ? `<script type="application/json" id="page-data">${JSON.stringify(pageData)}</script>`
+      : '';
   const dom = new JSDOM(
-    `<!DOCTYPE html><html><body>${bodyHtml}</body></html>`,
+    `<!DOCTYPE html><html><body>${bodyHtml}${dataBlock}</body></html>`,
     { url, runScripts: 'outside-only' }
   );
   const { window } = dom;
@@ -177,8 +180,10 @@ test('user_detail: phone inputs use backend field names and submit both values',
 });
 
 test('user_detail: addPhone appends inputs with backend field names', () => {
-  const { window } = makeDom(USER_DETAIL_DOM);
-  window.eval(extractInlineScript('user_detail.html'));
+  const { window } = makeDom(USER_DETAIL_DOM, {
+    pageData: userDetailPageData(),
+  });
+  window.eval(loadPageScript('user_detail.html'));
   window.addPhone();
   const list = window.document.getElementById('whatsapp-phones-list');
   assert.equal(list.querySelectorAll('input[name="phone_numbers"]').length, 1);
@@ -195,7 +200,7 @@ test('users: waiting for QR polls /qr/check, /qr is called exactly once', async 
       : { status: 'not_ready' };
     return { ok: true, status: 200, json: async () => body };
   };
-  window.eval(extractInlineScript('users.html'));
+  window.eval(loadPageScript('users.html'));
 
   const btn = window.document.createElement('button');
   await window.connectWhatsApp(7, btn);
@@ -242,7 +247,7 @@ test('users: pairing_blocked shows reset button which cleans up and restarts pai
     confirmMessage = msg;
     return true;
   };
-  window.eval(extractInlineScript('users.html'));
+  window.eval(loadPageScript('users.html'));
 
   await window.connectWhatsApp(7, window.document.createElement('button'));
   checkResult = { status: 'not_ready', pairing_blocked: true, pairing_block_reason: 'blocked' };
@@ -314,7 +319,7 @@ test('dashboard: runCleanup disables the real button and confirms with preview n
   };
   // The dashboard is served through base.html, which also loads admin.js.
   window.eval(fs.readFileSync(ADMIN_JS, 'utf8'));
-  window.eval(extractDashboardScript());
+  window.eval(loadPageScript('dashboard.html'));
 
   const btn = window.document.getElementById('cleanup-btn');
   // Click the <i> icon inside the button: event.target is the icon, the
@@ -334,7 +339,9 @@ test('dashboard: runCleanup disables the real button and confirms with preview n
 });
 
 test('user_detail: runManualCleanup disables the real button and confirms with preview numbers', async () => {
-  const { window, fetchCalls } = makeDom(USER_DETAIL_DOM);
+  const { window, fetchCalls } = makeDom(USER_DETAIL_DOM, {
+    pageData: userDetailPageData(),
+  });
   const btn = window.document.createElement('button');
   btn.className = 'manual-cleanup-btn';
   btn.innerHTML = '<i class="fas fa-broom"></i>';
@@ -378,7 +385,7 @@ test('user_detail: runManualCleanup disables the real button and confirms with p
     return true;
   };
   window.eval(fs.readFileSync(ADMIN_JS, 'utf8'));
-  window.eval(extractInlineScript('user_detail.html'));
+  window.eval(loadPageScript('user_detail.html'));
 
   btn.querySelector('i').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
   await flushAll();
@@ -469,7 +476,7 @@ test('users: each ?error= code shows its message and reopens the create modal', 
         url: `https://admin.test/admin/users?error=${code}`,
       });
       window.eval(fs.readFileSync(ADMIN_JS, 'utf8'));
-      window.eval(extractInlineScript('users.html'));
+      window.eval(loadPageScript('users.html'));
       await flushAll();
       const toast = window.document.querySelector('#toast-container .toast');
       assert.ok(toast, 'error toast was not rendered');
@@ -495,8 +502,9 @@ test('user_detail: each ?error= code shows its message and reopens the settings 
     await t.test(`error=${code}`, async () => {
       const { window } = makeDom(USER_DETAIL_DOM, {
         url: `https://admin.test/admin/users/7?error=${code}`,
+        pageData: userDetailPageData(),
       });
-      window.eval(extractInlineScript('user_detail.html'));
+      window.eval(loadPageScript('user_detail.html'));
       await flushAll();
       const alert = window.document.querySelector('.alert');
       assert.ok(alert, 'error alert was not rendered');

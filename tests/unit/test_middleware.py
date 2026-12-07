@@ -2,6 +2,7 @@ import time
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app.middleware.circuit_breaker import (
     CircuitBreaker,
@@ -483,3 +484,43 @@ class TestRateLimiterMiddleware:
         # The TCP peer owns the bucket, not the header it sent
         assert len(self.middleware.requests["192.168.1.1"]) == 1
         assert "10.0.0.1" not in self.middleware.requests
+
+
+class TestSecurityHeadersCSP:
+    """Strict Content-Security-Policy from add_security_headers in main.py."""
+
+    @staticmethod
+    def _script_src(csp: str) -> str:
+        for directive in csp.split(";"):
+            directive = directive.strip()
+            if directive.startswith("script-src"):
+                return directive
+        return ""
+
+    def test_root_carries_strict_csp(self):
+        from main import app
+
+        response = TestClient(app).get("/")
+        csp = response.headers.get("Content-Security-Policy", "")
+        assert csp, "Content-Security-Policy header missing"
+        script_src = self._script_src(csp)
+        assert "'unsafe-inline'" not in script_src
+        assert "'unsafe-eval'" not in script_src
+        for host in (
+            "'self'",
+            "https://cdn.jsdelivr.net",
+            "https://cdnjs.cloudflare.com",
+            "https://fastapi.tiangolo.com",
+        ):
+            assert host in script_src
+
+    @pytest.mark.parametrize(
+        "path",
+        ["/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"],
+    )
+    def test_docs_paths_are_exempt(self, path):
+        """Swagger/ReDoc pages need inline scripts; CSP is skipped there."""
+        from main import app
+
+        response = TestClient(app).get(path)
+        assert "Content-Security-Policy" not in response.headers

@@ -40,34 +40,42 @@ const USERS_DOM = `
   <div id="toast-container"></div>
 `;
 
-function extractInlineScript(
-  templateName,
-  { monitoredChatNames = {}, username = 'testuser' } = {}
-) {
-  const html = fs.readFileSync(path.join(TEMPLATES_DIR, templateName), 'utf8');
-  const blockStart = html.indexOf('{% block scripts %}');
-  const start = html.indexOf('<script>', blockStart);
-  const end = html.indexOf('</script>', start);
-  assert.ok(start !== -1 && end !== -1, `${templateName}: inline script not found`);
-  let code = html.slice(start + '<script>'.length, end);
-  code = code
-    .replace(
-      /\{\{\s*monitored_chat_names\s*\|\s*tojson\s*\}\}/g,
-      JSON.stringify(monitoredChatNames)
-    )
-    .replace(
-      /\{\{\s*user\.username\s*\|\s*tojson\s*\}\}/g,
-      JSON.stringify(username)
-    )
-    .replace(/\{\{\s*user\.id\s*\}\}/g, '7')
-    .replace(/\{\{\s*user\.username\s*\}\}/g, username);
-  assert.ok(!/\{\{/.test(code), `${templateName}: unsubstituted {{ }} left in script`);
+// Page logic lives in web/static/js/; server values reach it through the
+// <script type="application/json" id="page-data"> block rendered by the
+// template. The CSP now forbids inline scripts entirely.
+const PAGE_SCRIPTS = {
+  'dashboard.html': 'dashboard.js',
+  'users.html': 'users.js',
+  'user_detail.html': 'user_detail.js',
+};
+
+function loadPageScript(templateName) {
+  const file = PAGE_SCRIPTS[templateName];
+  assert.ok(file, `${templateName}: no page script mapping`);
+  const code = fs.readFileSync(
+    path.join(WEB_DIR, 'static', 'js', file),
+    'utf8'
+  );
+  assert.ok(!/\{\{/.test(code), `${file}: unsubstituted {{ }} left in script`);
   return code;
 }
 
-function makeDom(bodyHtml) {
+function userDetailPageData(overrides = {}) {
+  return {
+    user_id: 7,
+    username: 'testuser',
+    monitored_chat_names: {},
+    ...overrides,
+  };
+}
+
+function makeDom(bodyHtml, { pageData } = {}) {
+  const dataBlock =
+    pageData !== undefined
+      ? `<script type="application/json" id="page-data">${JSON.stringify(pageData)}</script>`
+      : '';
   const dom = new JSDOM(
-    `<!DOCTYPE html><html><body>${bodyHtml}</body></html>`,
+    `<!DOCTYPE html><html><body>${bodyHtml}${dataBlock}</body></html>`,
     { url: 'https://admin.test/', runScripts: 'outside-only' }
   );
   const { window } = dom;
@@ -141,7 +149,10 @@ function assertNoDangerousMarkup(container, label, { allowStaticHandlers = false
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 test('user_detail: loadDigestsHistory keeps digest content out of markup', async () => {
-  const { window } = makeDom(USER_DETAIL_DOM);
+  // A username containing a template-literal interpolation must stay inert.
+  const { window } = makeDom(USER_DETAIL_DOM, {
+    pageData: userDetailPageData({ username: '${window.__xss=9}' }),
+  });
   window.fetch = async () => ({
     ok: true,
     status: 200,
@@ -160,10 +171,7 @@ test('user_detail: loadDigestsHistory keeps digest content out of markup', async
       ],
     }),
   });
-  // A username containing a template-literal interpolation must stay inert.
-  window.eval(
-    extractInlineScript('user_detail.html', { username: '${window.__xss=9}' })
-  );
+  window.eval(loadPageScript('user_detail.html'));
   await window.loadDigestsHistory();
 
   const container = window.document.getElementById('digestsHistoryContent');
@@ -188,7 +196,9 @@ test('user_detail: loadDigestsHistory keeps digest content out of markup', async
 test('user_detail: loadAvailableChats escapes chat name and monitored name', async () => {
   const monitoredChatId = '120363@g.us';
   const monitoredChatNames = { [monitoredChatId]: `${HOSTILE} nickname` };
-  const { window } = makeDom(USER_DETAIL_DOM);
+  const { window } = makeDom(USER_DETAIL_DOM, {
+    pageData: userDetailPageData({ monitored_chat_names: monitoredChatNames }),
+  });
   window.fetch = async () => ({
     ok: true,
     status: 200,
@@ -200,7 +210,7 @@ test('user_detail: loadAvailableChats escapes chat name and monitored name', asy
       ],
     }),
   });
-  window.eval(extractInlineScript('user_detail.html', { monitoredChatNames }));
+  window.eval(loadPageScript('user_detail.html'));
   await window.loadAvailableChats();
 
   const container = window.document.getElementById('available-chats-container');
@@ -224,8 +234,10 @@ test('user_detail: loadAvailableChats escapes chat name and monitored name', asy
 });
 
 test('user_detail: showError renders the message as text', () => {
-  const { window } = makeDom(USER_DETAIL_DOM);
-  window.eval(extractInlineScript('user_detail.html'));
+  const { window } = makeDom(USER_DETAIL_DOM, {
+    pageData: userDetailPageData(),
+  });
+  window.eval(loadPageScript('user_detail.html'));
   window.showError(HOSTILE);
   const container = window.document.getElementById('qr-container');
   assert.equal(window.__xss, undefined);
@@ -234,9 +246,11 @@ test('user_detail: showError renders the message as text', () => {
 });
 
 test('user_detail: showToast renders the message as text', () => {
-  const { window } = makeDom(USER_DETAIL_DOM);
+  const { window } = makeDom(USER_DETAIL_DOM, {
+    pageData: userDetailPageData(),
+  });
   window.eval(fs.readFileSync(ADMIN_JS, 'utf8'));
-  window.eval(extractInlineScript('user_detail.html'));
+  window.eval(loadPageScript('user_detail.html'));
   window.showToast(HOSTILE, 'danger');
   const toast = window.document.querySelector('#toast-container .toast');
   assert.ok(toast, 'toast was rendered');
@@ -247,7 +261,7 @@ test('user_detail: showToast renders the message as text', () => {
 
 test('users: showError renders the message as text', () => {
   const { window } = makeDom(USERS_DOM);
-  window.eval(extractInlineScript('users.html'));
+  window.eval(loadPageScript('users.html'));
   window.showError(HOSTILE);
   const container = window.document.getElementById('qr-container');
   assert.equal(window.__xss, undefined);
@@ -258,7 +272,7 @@ test('users: showError renders the message as text', () => {
 test('users: showToast renders the message as text', () => {
   const { window } = makeDom(USERS_DOM);
   window.eval(fs.readFileSync(ADMIN_JS, 'utf8'));
-  window.eval(extractInlineScript('users.html'));
+  window.eval(loadPageScript('users.html'));
   window.showToast(HOSTILE, 'danger');
   const toast = window.document.querySelector('#toast-container .toast');
   assert.ok(toast, 'toast was rendered');
@@ -270,7 +284,7 @@ test('users: showToast renders the message as text', () => {
 test('users: suspend button uses data attributes and calls the endpoint', async () => {
   const { window, fetchCalls } = makeDom(USERS_DOM);
   window.eval(fs.readFileSync(ADMIN_JS, 'utf8'));
-  window.eval(extractInlineScript('users.html'));
+  window.eval(loadPageScript('users.html'));
   const btn = window.document.createElement('button');
   btn.className = 'suspend-user-btn';
   btn.dataset.userId = '7';
@@ -303,4 +317,102 @@ test('admin.js: showToast renders the message as text', () => {
   assert.equal(window.__xss, undefined);
   assertNoDangerousMarkup(toast, 'admin.js showToast');
   assert.equal(toast.querySelector('.toast-body').textContent, HOSTILE);
+});
+
+// --- strict-CSP guards: no inline script, no inline handlers ---------------
+
+test('templates: no <script> without src except type="application/json"', () => {
+  const scriptTag = /<script\b([^>]*)>/gi;
+  for (const name of fs.readdirSync(TEMPLATES_DIR).filter((f) => f.endsWith('.html'))) {
+    const html = fs.readFileSync(path.join(TEMPLATES_DIR, name), 'utf8');
+    for (const match of html.matchAll(scriptTag)) {
+      const attrs = match[1];
+      const ok =
+        /\bsrc\s*=/.test(attrs) ||
+        /type\s*=\s*["']application\/json["']/i.test(attrs);
+      assert.ok(ok, `${name}: inline <script> without src: ${match[0]}`);
+    }
+  }
+});
+
+test('templates and static js: no on*= event handler attributes remain', () => {
+  const handler = /\son[a-z]+\s*=/i;
+  const files = [
+    ...fs.readdirSync(TEMPLATES_DIR)
+      .filter((f) => f.endsWith('.html'))
+      .map((f) => path.join(TEMPLATES_DIR, f)),
+    ...fs.readdirSync(path.join(WEB_DIR, 'static', 'js'))
+      .filter((f) => f.endsWith('.js'))
+      .map((f) => path.join(WEB_DIR, 'static', 'js', f)),
+  ];
+  for (const file of files) {
+    const text = fs.readFileSync(file, 'utf8');
+    const match = text.match(handler);
+    assert.equal(match, null, `${path.basename(file)}: inline handler ${match && match[0]}`);
+  }
+});
+
+test('admin.js: data-action dispatches clicks with data-args', () => {
+  const { window } = makeDom(
+    `<button id="b1" data-action="spyFn" data-args='[7, "x"]'>go</button>` +
+      `<button id="b2" data-action="spyFn2">go</button>`
+  );
+  window.eval(fs.readFileSync(ADMIN_JS, 'utf8'));
+  const calls = [];
+  const calls2 = [];
+  window.spyFn = (...args) => calls.push(args);
+  window.spyFn2 = (el) => calls2.push(el);
+
+  const b1 = window.document.getElementById('b1');
+  b1.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.deepEqual(calls, [[7, 'x']], 'data-args must be parsed and spread');
+
+  const b2 = window.document.getElementById('b2');
+  b2.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  assert.equal(calls2.length, 1);
+  assert.equal(calls2[0], b2, 'element itself is the argument without data-args');
+});
+
+test('admin.js: data-action dispatches change events', () => {
+  const { window } = makeDom(
+    `<select id="s" data-action="spyChange"><option>a</option><option>b</option></select>`
+  );
+  window.eval(fs.readFileSync(ADMIN_JS, 'utf8'));
+  const calls = [];
+  window.spyChange = (el) => calls.push(el);
+  const select = window.document.getElementById('s');
+  select.dispatchEvent(new window.Event('change', { bubbles: true }));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0], select);
+});
+
+test('user_detail: page-data block is parsed and reaches the script', async () => {
+  const { window, fetchCalls } = makeDom(USER_DETAIL_DOM, {
+    pageData: userDetailPageData({
+      user_id: 7,
+      username: 'page-data-user',
+      monitored_chat_names: { '9@g.us': 'Friendly name' },
+    }),
+  });
+  window.eval(loadPageScript('user_detail.html'));
+
+  // USER_ID lands in the fetch URL.
+  await window.generateQRCode();
+  assert.equal(fetchCalls[0].url, '/admin/users/7/qr');
+
+  // monitoredChatNames reaches loadAvailableChats.
+  window.fetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      status: 'success',
+      chats: [{ id: '9@g.us', name: 'Original name', isGroup: true }],
+    }),
+  });
+  await window.loadAvailableChats();
+  const container = window.document.getElementById('available-chats-container');
+  assert.ok(
+    container.textContent.includes('Friendly name'),
+    'monitored name from page-data must be used'
+  );
 });

@@ -192,3 +192,41 @@ def test_base_shows_docs_link_only_when_enabled():
     rendered_off = template.render(docs_enabled=False)
     assert 'href="/docs"' in rendered_on
     assert 'href="/docs"' not in rendered_off
+
+
+# --- strict-CSP guards (ui-csp-strict) ---------------------------------------
+
+_SCRIPT_TAG_RE = re.compile(r"<script\b([^>]*)>", re.IGNORECASE | re.DOTALL)
+_INLINE_HANDLER_RE = re.compile(r"\son[a-zA-Z]+\s*=")
+
+
+@pytest.mark.parametrize("path", TEMPLATE_FILES, ids=lambda p: p.name)
+def test_no_inline_scripts_except_json(path: Path):
+    """Every <script> needs a src; only type="application/json" may be inline."""
+    source = path.read_text(encoding="utf-8")
+    offenders = []
+    for match in _SCRIPT_TAG_RE.finditer(source):
+        attrs = match.group(1)
+        has_src = re.search(r"\bsrc\s*=", attrs)
+        is_json = re.search(
+            r'type\s*=\s*["\']application/json["\']', attrs, re.IGNORECASE
+        )
+        if not (has_src or is_json):
+            offenders.append(match.group(0)[:120])
+    assert not offenders, f"{path.name}: {offenders}"
+
+
+@pytest.mark.parametrize("path", TEMPLATE_FILES + STATIC_JS_FILES, ids=lambda p: p.name)
+def test_no_inline_event_handlers(path: Path):
+    """No on*= attributes anywhere — in markup or JS-generated HTML strings."""
+    offenders = _INLINE_HANDLER_RE.findall(path.read_text(encoding="utf-8"))
+    assert not offenders, f"{path.name}: {offenders}"
+
+
+def test_script_src_has_no_unsafe_directives():
+    """main.py CSP: script-src must not allow unsafe-inline/unsafe-eval."""
+    source = (ROOT / "main.py").read_text(encoding="utf-8")
+    match = re.search(r'script-src[^;"]*', source)
+    assert match, "script-src directive not found in main.py"
+    assert "unsafe-inline" not in match.group(0)
+    assert "unsafe-eval" not in match.group(0)

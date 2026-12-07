@@ -119,6 +119,13 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     )
 
 
+# API docs (Swagger/ReDoc, DEBUG only) render vendor pages that need inline
+# scripts, so they are exempt from the strict Content-Security-Policy.
+_DOCS_CSP_EXEMPT_PATHS = frozenset(
+    {"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}
+)
+
+
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
     response = await call_next(request)
@@ -127,9 +134,12 @@ async def add_security_headers(request: Request, call_next):
     response.headers["X-XSS-Protection"] = "1; mode=block"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+    if request.url.path in _DOCS_CSP_EXEMPT_PATHS:
+        return response
     csp_policy = (
         "default-src 'self'; "
-        "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://fastapi.tiangolo.com; "
+        "script-src 'self' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://fastapi.tiangolo.com; "
+        # 'unsafe-inline' stays on style-src only: admin templates use style="..." attributes.
         "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://fastapi.tiangolo.com; "
         "img-src 'self' data: https: https://fastapi.tiangolo.com; "
         "font-src 'self' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; "
