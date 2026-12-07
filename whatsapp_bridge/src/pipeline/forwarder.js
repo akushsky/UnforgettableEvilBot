@@ -27,6 +27,8 @@ export class Forwarder {
     this.attempts = config.messagePostAttempts ?? 3;
     this.backoffMs = config.messagePostBackoffMs ?? 1000;
     this.timeoutMs = config.forwardTimeoutMs ?? 15_000;
+    // Media payloads reach ~11 MB of base64 JSON — more headroom than text.
+    this.mediaTimeoutMs = Math.max(this.timeoutMs, 60_000);
     this._stopped = false;
     this._idle = Promise.resolve();
     this._idleResolve = null;
@@ -76,8 +78,9 @@ export class Forwarder {
   }
 
   async _deliver(payload) {
+    const timeoutMs = payload?.media ? this.mediaTimeoutMs : this.timeoutMs;
     for (let attempt = 1; attempt <= this.attempts; attempt += 1) {
-      const res = await this.backend.postMessage(payload, { timeoutMs: this.timeoutMs });
+      const res = await this.backend.postMessage(payload, { timeoutMs });
       if (res.ok) {
         this.metrics?.inc('bridge_messages_forwarded_total', { user_id: this.userId });
         return true;
@@ -111,7 +114,9 @@ export class Forwarder {
 
   /** Direct one-shot send used by the outbox drain loop. */
   sendOnce(payload) {
-    return this.backend.postMessage(payload, { timeoutMs: this.timeoutMs });
+    return this.backend.postMessage(payload, {
+      timeoutMs: payload?.media ? this.mediaTimeoutMs : this.timeoutMs,
+    });
   }
 
   get pending() {

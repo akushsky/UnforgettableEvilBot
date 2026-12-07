@@ -18,6 +18,7 @@ import {
   jidKind,
   phonePart,
 } from '../pipeline/normalize.js';
+import { fetchMedia } from '../pipeline/media.js';
 
 export const SessionState = Object.freeze({
   IDLE: 'idle',
@@ -58,6 +59,7 @@ export class BridgeSession {
     forwarder,         // Forwarder (may be null in read-only tests)
     metrics,
     hooks = {},        // { onConnected, onDisconnected, onDegraded, onStateChange }
+    mediaDownload,     // test seam injected into fetchMedia; real path uses Baileys
   }) {
     this.userId = userId;
     this.sessionPath = sessionPath;
@@ -71,6 +73,7 @@ export class BridgeSession {
     this.forwarder = forwarder;
     this.metrics = metrics;
     this.hooks = hooks;
+    this.mediaDownload = mediaDownload;
 
     this.state = SessionState.IDLE;
     this.sock = null;
@@ -609,6 +612,20 @@ export class BridgeSession {
         getGroupSubject: (jid) => this.chats.groupSubject(jid),
         getContactName: (jid) => this.chats.contactName(jid),
       });
+
+      // fetchMedia never throws — a missing/failed download still forwards.
+      if (this.config.mediaEnabled) {
+        const media = await fetchMedia(msg, {
+          sock: this.sock,
+          maxBytes: this.config.mediaMaxBytes,
+          timeoutMs: this.config.mediaTimeoutMs,
+          logger: this.logger,
+          metrics: this.metrics,
+          userId: this.userId,
+          download: this.mediaDownload,
+        });
+        if (media) payload.media = media;
+      }
 
       this.metrics?.inc('bridge_messages_received_total', { user_id: this.userId });
       if (this.forwarder) {

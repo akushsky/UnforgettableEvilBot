@@ -96,6 +96,9 @@ export function loadConfig(env = process.env) {
     queueMaxSize: intEnv(env, 'QUEUE_MAX_SIZE', 500, { min: 10 }),
     outboxDrainIntervalMs: intEnv(env, 'OUTBOX_DRAIN_INTERVAL_MS', 60_000, { min: 1000 }),
     forwardTimeoutMs: intEnv(env, 'FORWARD_TIMEOUT_MS', 15_000, { min: 1000 }),
+    mediaEnabled: boolEnv(env, 'MEDIA_ENABLED', true),
+    mediaMaxBytes: intEnv(env, 'MEDIA_MAX_BYTES', 8_388_608, { min: 1 }),
+    mediaTimeoutMs: intEnv(env, 'MEDIA_TIMEOUT_MS', 15_000, { min: 1000 }),
     logLevel: strEnv(env, 'LOG_LEVEL', 'info'),
   };
 }

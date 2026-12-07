@@ -23,6 +23,7 @@ src/
     state.js            # persisted client_states.json (debounced atomic writes)
   pipeline/
     normalize.js        # Baileys message -> webhook payload (pure functions)
+    media.js            # media download -> base64 payload field
     queue.js            # bounded per-session queue
     forwarder.js        # retries, timeout, outbox hand-off
     outbox.js           # durable JSONL outbox on the session volume + drain
@@ -110,7 +111,10 @@ WhatsApp-Bridge/1.0`:
 - `POST /webhook/whatsapp/connected` / `disconnected` (10s timeout, 3 attempts)
 - `POST /webhook/whatsapp/message` `{userId, messageId, chatId, chatIdAlt,
   chatName, chatType, sender, senderPn, senderAlt, content, timestamp,
-  importance:1, hasMedia}`
+  importance:1, hasMedia, media?}` where `media`, when present, is
+  `{kind:"image"|"audio", mimeType, base64, size}` — the downloaded bytes of a
+  jpeg/png/webp image or any `audio/*` message (voice notes included). Media
+  posts get a 60s forward timeout floor instead of `FORWARD_TIMEOUT_MS`.
 
 ## Environment variables
 
@@ -137,6 +141,9 @@ WhatsApp-Bridge/1.0`:
 | `OUTBOX_DRAIN_INTERVAL_MS` | `60000` | outbox replay cadence |
 | `OUTBOX_RETENTION_DAYS` | `7` | outbox record lifetime |
 | `FORWARD_TIMEOUT_MS` | `15000` | per-attempt webhook timeout |
+| `MEDIA_ENABLED` | `1` | download image/audio media into `payload.media` |
+| `MEDIA_MAX_BYTES` | `8388608` | drop downloaded media larger than this |
+| `MEDIA_TIMEOUT_MS` | `15000` | media download timeout |
 | `COUNTRY_CODE` | `US` | Baileys country hint |
 | `LOG_LEVEL` | `info` | pino level |
 
