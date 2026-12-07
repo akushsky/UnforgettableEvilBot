@@ -241,4 +241,53 @@ describe('BridgeSession state machine', () => {
     await tick();
     assert.equal(session.qr, 'QRDATA');
   });
+
+  test('re-init with stale registered in-memory creds -> fresh socket on pairing path', async () => {
+    const { session, factory } = await makeSession({ registered: false });
+    session.start();
+    await tick();
+    const stale = factory.sockets[0];
+    stale.emitQr();
+    await tick();
+    assert.equal(session.state, SessionState.AWAITING_QR);
+
+    // Device unlinked + session folder removed, but the live socket still
+    // holds the old registered creds in memory while disk has none.
+    factory.authStates[0].creds.me = { id: '972:1@s.whatsapp.net' };
+    factory.authStates[0].creds.account = { accountSignature: 'x' };
+    assert.equal(await session.hasRegisteredSession(), false);
+
+    const startP = session.start();
+    await tick();
+    const fresh = factory.sockets[1];
+    assert.ok(fresh, 'a second socket was created through the factory');
+    assert.equal(stale.destroyCalls, 1, 'stale socket destroyed');
+    fresh.emitQr();
+    await startP;
+    await tick();
+    assert.equal(session.sock, fresh);
+    assert.equal(session.pairingActive, true);
+    assert.equal(session.state, SessionState.AWAITING_QR);
+    assert.notEqual(session.state, SessionState.PAIRING_BLOCKED);
+  });
+
+  test('registered session with a live socket reuses it on start()', async () => {
+    const { session, factory } = await makeSession({ registered: true });
+    session.start();
+    await tick();
+    const sock = factory.sockets[0];
+    sock.emitOpen();
+    await tick();
+    assert.equal(session.state, SessionState.OPEN);
+
+    const startP = session.start();
+    await tick();
+    assert.equal(factory.sockets.length, 1, 'no new socket created');
+    assert.equal(sock.destroyCalls, 0, 'live socket not destroyed');
+    sock.emitOpen();
+    await startP;
+    await tick();
+    assert.equal(session.sock, sock);
+    assert.equal(session.state, SessionState.OPEN);
+  });
 });

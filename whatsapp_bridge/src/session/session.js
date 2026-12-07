@@ -204,6 +204,25 @@ export class BridgeSession {
     return socket;
   }
 
+  /**
+   * Drop the current socket before replacing it: detach listeners so a late
+   * 'close' cannot drive the state machine, then destroy best effort so the
+   * WebSocket and its timers do not leak.
+   */
+  async _discardSocket() {
+    const stale = this.sock;
+    this.sock = null;
+    this.authState = null;
+    this.saveCreds = null;
+    if (!stale) return;
+    try {
+      stale.ev?.removeAllListeners?.();
+    } catch { /* best effort */ }
+    try {
+      await stale.destroy?.();
+    } catch { /* best effort */ }
+  }
+
   _attach(sock) {
     sock.ev.on('connection.update', (update) => {
       this._onConnectionUpdate(update).catch((err) =>
@@ -300,8 +319,14 @@ export class BridgeSession {
     }
 
     this._setState(registered ? SessionState.CONNECTING : SessionState.STARTING);
-    const usableSock = this.sock && this.sock.getStatus?.() !== 'destroyed';
+    // A live socket whose in-memory creds are still registered cannot pair —
+    // WhatsApp answers 401 before it ever emits a QR. Pairing always gets a
+    // clean socket; registered sessions keep reusing a live one.
+    const usableSock = this.sock
+      && this.sock.getStatus?.() !== 'destroyed'
+      && (registered || !this.registeredCreds());
     if (!usableSock) {
+      await this._discardSocket();
       await this._createSocket();
     }
     this._startConnect();
@@ -437,6 +462,7 @@ export class BridgeSession {
 
     // Reuse an unregistered socket if we have one; otherwise create it.
     if (!this.sock || this.sock.getStatus?.() === 'destroyed' || this.registeredCreds()) {
+      await this._discardSocket();
       await this._createSocket();
     }
     this._setState(SessionState.CONNECTING);
