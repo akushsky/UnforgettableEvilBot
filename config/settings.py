@@ -103,6 +103,27 @@ class Settings:
         # Shared secret the Baileys bridge must present on webhook calls
         self.BRIDGE_WEBHOOK_SECRET = os.getenv("BRIDGE_WEBHOOK_SECRET", "")
 
+        # Bridge metrics alerting: the API polls the bridge's GET /metrics and
+        # notifies the admin on Telegram when the counters show trouble.
+        self.BRIDGE_ALERTS_ENABLED = (
+            os.getenv("BRIDGE_ALERTS_ENABLED", "true").lower() == "true"
+        )
+        self.BRIDGE_ALERTS_INTERVAL_SECONDS = int(
+            os.getenv("BRIDGE_ALERTS_INTERVAL_SECONDS", "300")
+        )
+        self.BRIDGE_ALERT_OUTBOX_PENDING = int(
+            os.getenv("BRIDGE_ALERT_OUTBOX_PENDING", "50")
+        )
+        self.BRIDGE_ALERT_RECONNECT_DELTA = int(
+            os.getenv("BRIDGE_ALERT_RECONNECT_DELTA", "3")
+        )
+        self.BRIDGE_ALERT_UNREACHABLE_POLLS = int(
+            os.getenv("BRIDGE_ALERT_UNREACHABLE_POLLS", "3")
+        )
+        self.BRIDGE_ALERT_COOLDOWN_SECONDS = int(
+            os.getenv("BRIDGE_ALERT_COOLDOWN_SECONDS", "3600")
+        )
+
         # WhatsApp Business API settings
         self.WHATSAPP_ACCESS_TOKEN = os.getenv("WHATSAPP_ACCESS_TOKEN")
         self.WHATSAPP_PHONE_NUMBER_ID = os.getenv("WHATSAPP_PHONE_NUMBER_ID")

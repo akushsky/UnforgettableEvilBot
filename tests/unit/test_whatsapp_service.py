@@ -107,6 +107,37 @@ class TestWhatsAppService:
         assert result["ok"] is True
         await service.aclose()
 
+    async def test_get_metrics_text_returns_raw_text(self):
+        exposition = (
+            "# TYPE bridge_outbox_pending gauge\n"
+            'bridge_outbox_pending{user_id="1"} 12\n'
+        )
+        service = _service(lambda request: httpx.Response(200, text=exposition))
+        result = await service.get_metrics_text()
+        assert result["ok"] is True
+        assert result["error"] is None
+        assert result["text"] == exposition
+        await service.aclose()
+
+    async def test_get_metrics_text_non_200(self):
+        service = _service(
+            lambda request: httpx.Response(401, json={"error": "unauthorized"})
+        )
+        result = await service.get_metrics_text()
+        assert result["ok"] is False
+        assert result["status_code"] == 401
+        await service.aclose()
+
+    async def test_get_metrics_text_transport_error(self):
+        def handler(request):
+            raise httpx.ConnectError("refused")
+
+        service = _service(handler)
+        result = await service.get_metrics_text()
+        assert result["ok"] is False
+        assert "refused" in result["error"]
+        await service.aclose()
+
     async def test_aclose_closes_client(self):
         service = _service(lambda request: httpx.Response(200, json={}))
         await service.aclose()

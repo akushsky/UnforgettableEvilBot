@@ -19,6 +19,7 @@ BRIDGE_TIMEOUTS = {
     "chats": 30.0,
     "disconnect": 10.0,
     "reconnect": 10.0,
+    "metrics": 5.0,
 }
 
 
@@ -93,6 +94,36 @@ class WhatsAppService:
     async def health(self) -> dict:
         """Bridge liveness probe."""
         return await self._request("GET", "/health", timeout=BRIDGE_TIMEOUTS["health"])
+
+    async def get_metrics_text(self) -> dict:
+        """Raw Prometheus exposition from GET /metrics.
+
+        The endpoint answers text/plain, so the shared _request helper (which
+        parses JSON) does not apply; the result keeps the same
+        {"ok": bool, "error": str | None, ...} shape.
+        """
+        try:
+            response = await self._client.get(
+                "/metrics",
+                headers=bridge_headers(),
+                timeout=BRIDGE_TIMEOUTS["metrics"],
+            )
+        except httpx.HTTPError as e:
+            logger.error(f"Bridge GET /metrics failed: {e}")
+            return {"ok": False, "error": str(e)}
+
+        if response.status_code != 200:
+            error = _error_message(response)
+            logger.error(
+                f"Bridge GET /metrics returned {response.status_code}: {error}"
+            )
+            return {
+                "ok": False,
+                "error": error,
+                "status_code": response.status_code,
+            }
+
+        return {"ok": True, "error": None, "text": response.text}
 
     async def initialize_client(self, user_id: int) -> dict:
         """Start client initialization on the bridge."""

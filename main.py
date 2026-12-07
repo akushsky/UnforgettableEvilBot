@@ -16,6 +16,7 @@ from app.api.health import router as health_router
 from app.api.monitoring import router as monitoring_router
 from app.api.web import router as web_router
 from app.api.whatsapp_webhooks import router as whatsapp_webhooks_router
+from app.core.bridge_alerts import BridgeAlertMonitor
 from app.core.metrics import metrics_collector
 from app.core.tracing import set_trace_context
 from app.database.connection import get_engine, optimize_database
@@ -34,6 +35,7 @@ app_start_time = None
 async def lifespan(app: FastAPI):
     global app_start_time
     scheduler_task = None
+    bridge_alerts_task = None
 
     try:
         app_start_time = time.time()
@@ -52,6 +54,10 @@ async def lifespan(app: FastAPI):
         app_state.scheduler = DigestScheduler()
         scheduler_task = asyncio.create_task(app_state.scheduler.start_scheduler())
 
+        if settings.BRIDGE_ALERTS_ENABLED:
+            logger.info("Starting bridge alert monitor...")
+            bridge_alerts_task = asyncio.create_task(BridgeAlertMonitor().run())
+
         yield
 
     except Exception as e:
@@ -66,6 +72,12 @@ async def lifespan(app: FastAPI):
                 await scheduler_task
             except asyncio.CancelledError:
                 logger.info("Scheduler task cancelled successfully")
+        if bridge_alerts_task and not bridge_alerts_task.done():
+            bridge_alerts_task.cancel()
+            try:
+                await bridge_alerts_task
+            except asyncio.CancelledError:
+                logger.info("Bridge alerts task cancelled successfully")
         try:
             get_engine().dispose()
             logger.info("Database engine disposed")
