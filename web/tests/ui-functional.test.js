@@ -7,6 +7,7 @@ const { JSDOM, VirtualConsole } = require('jsdom');
 const WEB_DIR = path.join(__dirname, '..');
 const TEMPLATES_DIR = path.join(WEB_DIR, 'templates');
 const SESSION_GUARD_JS = path.join(WEB_DIR, 'static', 'js', 'session-guard.js');
+const ADMIN_JS = path.join(WEB_DIR, 'static', 'js', 'admin.js');
 
 const USERS_DOM = `
   <div id="qrModal"></div>
@@ -77,17 +78,10 @@ function extractInlineScript(
   return code;
 }
 
-// dashboard.html does not use {% block scripts %}; its inline code lives in the
-// last <script> tag without a src attribute.
+// dashboard.html extends base.html and puts its page code in
+// {% block scripts %} like every other admin page.
 function extractDashboardScript() {
-  const html = fs.readFileSync(path.join(TEMPLATES_DIR, 'dashboard.html'), 'utf8');
-  const marker = '<script>';
-  const start = html.lastIndexOf(marker);
-  const end = html.indexOf('</script>', start);
-  assert.ok(start !== -1 && end !== -1, 'dashboard.html: inline script not found');
-  const code = html.slice(start + marker.length, end);
-  assert.ok(!/\{\{/.test(code), 'dashboard.html: unsubstituted {{ }} left in script');
-  return code;
+  return extractInlineScript('dashboard.html');
 }
 
 function makeBootstrapStub() {
@@ -318,6 +312,8 @@ test('dashboard: runCleanup disables the real button and confirms with preview n
     confirmMessage = msg;
     return true;
   };
+  // The dashboard is served through base.html, which also loads admin.js.
+  window.eval(fs.readFileSync(ADMIN_JS, 'utf8'));
   window.eval(extractDashboardScript());
 
   const btn = window.document.getElementById('cleanup-btn');
@@ -381,6 +377,7 @@ test('user_detail: runManualCleanup disables the real button and confirms with p
     confirmMessage = msg;
     return true;
   };
+  window.eval(fs.readFileSync(ADMIN_JS, 'utf8'));
   window.eval(extractInlineScript('user_detail.html'));
 
   btn.querySelector('i').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
@@ -471,15 +468,16 @@ test('users: each ?error= code shows its message and reopens the create modal', 
       const { window } = makeDom(USERS_DOM, {
         url: `https://admin.test/admin/users?error=${code}`,
       });
+      window.eval(fs.readFileSync(ADMIN_JS, 'utf8'));
       window.eval(extractInlineScript('users.html'));
       await flushAll();
-      const alert = window.document.querySelector('.alert');
-      assert.ok(alert, 'error alert was not rendered');
-      assert.ok(alert.textContent.toLowerCase().includes(needle),
-        `alert must mention "${needle}": ${alert.textContent}`);
+      const toast = window.document.querySelector('#toast-container .toast');
+      assert.ok(toast, 'error toast was not rendered');
+      assert.ok(toast.textContent.toLowerCase().includes(needle),
+        `toast must mention "${needle}": ${toast.textContent}`);
       assert.ok(
-        alert.classList.contains('alert-dismissible'),
-        'alert must be dismissible'
+        toast.querySelector('.btn-close'),
+        'toast must be dismissible'
       );
       const modal = window.document.getElementById('createUserModal');
       assert.ok(modal.__shown >= 1, 'create modal was not reopened');

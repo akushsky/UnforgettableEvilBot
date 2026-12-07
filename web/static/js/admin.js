@@ -1,3 +1,45 @@
+// Shared toast notifications: text only — the message is always assigned via
+// textContent, never through innerHTML.
+function showToast(message, type = 'info') {
+    const toastElement = document.createElement('div');
+    toastElement.className = `toast align-items-center text-white bg-${type}`;
+    toastElement.setAttribute('role', 'alert');
+
+    const flex = document.createElement('div');
+    flex.className = 'd-flex';
+
+    const body = document.createElement('div');
+    body.className = 'toast-body';
+    body.textContent = message;
+
+    const closeButton = document.createElement('button');
+    closeButton.type = 'button';
+    closeButton.className = 'btn-close btn-close-white me-2 m-auto';
+    closeButton.setAttribute('data-bs-dismiss', 'toast');
+    closeButton.setAttribute('aria-label', 'Закрыть');
+
+    flex.appendChild(body);
+    flex.appendChild(closeButton);
+    toastElement.appendChild(flex);
+
+    let container = document.getElementById('toast-container');
+    if (!container) {
+        container = document.createElement('div');
+        container.id = 'toast-container';
+        container.className = 'toast-container position-fixed top-0 end-0 p-3';
+        container.style.zIndex = '1060';
+        document.body.appendChild(container);
+    }
+    container.appendChild(toastElement);
+
+    const toast = new bootstrap.Toast(toastElement, { delay: 5000 });
+    toast.show();
+
+    toastElement.addEventListener('hidden.bs.toast', () => {
+        toastElement.remove();
+    });
+}
+
 // Admin panel JavaScript functionality
 class AdminPanel {
     constructor() {
@@ -123,41 +165,6 @@ class AdminPanel {
             container.style.zIndex = '1060';
             document.body.appendChild(container);
         }
-    }
-
-    showToast(message, type = 'info') {
-        const toastId = 'toast-' + Date.now();
-
-        const toastElement = document.createElement('div');
-        toastElement.className = `toast align-items-center text-white bg-${type}`;
-        toastElement.setAttribute('role', 'alert');
-        toastElement.id = toastId;
-
-        const flex = document.createElement('div');
-        flex.className = 'd-flex';
-
-        const body = document.createElement('div');
-        body.className = 'toast-body';
-        body.textContent = message;
-
-        const closeButton = document.createElement('button');
-        closeButton.type = 'button';
-        closeButton.className = 'btn-close btn-close-white me-2 m-auto';
-        closeButton.setAttribute('data-bs-dismiss', 'toast');
-
-        flex.appendChild(body);
-        flex.appendChild(closeButton);
-        toastElement.appendChild(flex);
-
-        const container = document.getElementById('toast-container');
-        container.appendChild(toastElement);
-
-        const toast = new bootstrap.Toast(toastElement, { delay: 5000 });
-        toast.show();
-
-        toastElement.addEventListener('hidden.bs.toast', () => {
-            toastElement.remove();
-        });
     }
 }
 

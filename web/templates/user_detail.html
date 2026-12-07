@@ -238,7 +238,7 @@
             <div class="card-header d-flex justify-content-between align-items-center">
                 <h5><i class="fas fa-qrcode"></i> Подключение WhatsApp</h5>
                 <div class="dropdown">
-                    <button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown">
+                    <button class="btn btn-sm btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown" title="Действия с QR-кодом" aria-label="Действия с QR-кодом">
                         <i class="fas fa-cog"></i>
                     </button>
                     <ul class="dropdown-menu">
@@ -286,7 +286,7 @@
                             <p class="text-muted">Привязка через код (как «Связать по номеру телефона» в WhatsApp)</p>
                             <div class="input-group mb-3 mx-auto" style="max-width: 360px;">
                                 <span class="input-group-text">+</span>
-                                <input type="tel" class="form-control" id="pair-phone-input" placeholder="9725XXXXXXXX" autocomplete="tel">
+                                <input type="tel" class="form-control" id="pair-phone-input" placeholder="9725XXXXXXXX" autocomplete="tel" aria-label="Номер телефона">
                                 <button class="btn btn-success" type="button" onclick="requestPairingCode()">Получить код</button>
                             </div>
                             <div id="pair-code-result"></div>
@@ -372,14 +372,14 @@
                                                 <span class="text-primary fw-bold">{{ chat.custom_name }}</span>
                                                 <button type="button" class="btn btn-sm btn-outline-primary ms-2 edit-chat-name-btn"
                                                         data-chat-id="{{ chat.id }}" data-current-name="{{ chat.custom_name }}"
-                                                        title="Изменить альтернативное название">
+                                                        title="Изменить альтернативное название" aria-label="Изменить альтернативное название">
                                                     <i class="fas fa-edit"></i>
                                                 </button>
                                             {% else %}
                                                 <span class="text-muted">Не задано</span>
                                                 <button type="button" class="btn btn-sm btn-outline-success ms-2 edit-chat-name-btn"
                                                         data-chat-id="{{ chat.id }}" data-current-name=""
-                                                        title="Добавить альтернативное название">
+                                                        title="Добавить альтернативное название" aria-label="Добавить альтернативное название">
                                                     <i class="fas fa-plus"></i>
                                                 </button>
                                             {% endif %}
@@ -397,9 +397,10 @@
                                     <td>
                                         <form action="/admin/users/{{ user.id }}/chats/{{ chat.id }}/remove" method="post" style="display: inline;">
                                             <button type="submit" class="btn btn-sm btn-outline-danger"
-                                                    onclick="return confirm('Удалить чат из мониторинга?')" title="Удалить из мониторинга">
+                                                    onclick="return confirm('Удалить чат из мониторинга?')" title="Удалить из мониторинга" aria-label="Удалить из мониторинга">
                                                 <i class="fas fa-trash"></i>
-                                            </form>
+                                            </button>
+                                        </form>
                                     </td>
                                 </tr>
                                 {% endfor %}
@@ -419,13 +420,13 @@
 </div>
 
 <!-- Модальное окно настроек пользователя -->
-<div class="modal fade" id="settingsModal" tabindex="-1">
+<div class="modal fade" id="settingsModal" tabindex="-1" aria-labelledby="settingsModalLabel" aria-hidden="true">
     <div class="modal-dialog">
         <div class="modal-content">
-            <form action="/admin/users/{{ user.id }}/settings" method="post" onsubmit="console.log('Form submitting...'); return true;">
+            <form action="/admin/users/{{ user.id }}/settings" method="post">
                 <div class="modal-header">
-                    <h5 class="modal-title"><i class="fas fa-cog"></i> Настройки пользователя</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                    <h5 class="modal-title" id="settingsModalLabel"><i class="fas fa-cog" aria-hidden="true"></i> Настройки пользователя</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
                 </div>
                 <div class="modal-body">
                     <div class="mb-3">
@@ -459,10 +460,10 @@
                             {% for phone in whatsapp_phones %}
                                 <div class="d-flex align-items-center mb-2 phone-item" data-phone-id="{{ phone.id }}">
                                     <input type="text" class="form-control me-2" name="phone_numbers"
-                                           value="{{ phone.phone_number }}" placeholder="+1234567890">
+                                           value="{{ phone.phone_number }}" placeholder="+1234567890" aria-label="Номер телефона">
                                     <input type="text" class="form-control me-2" name="phone_display_names"
-                                           value="{{ phone.display_name or '' }}" placeholder="Отображаемое имя">
-                                    <button type="button" class="btn btn-outline-danger btn-sm" onclick="removePhone(this)">
+                                           value="{{ phone.display_name or '' }}" placeholder="Отображаемое имя" aria-label="Отображаемое имя">
+                                    <button type="button" class="btn btn-outline-danger btn-sm" onclick="removePhone(this)" title="Удалить номер" aria-label="Удалить номер">
                                         <i class="fas fa-trash"></i>
                                     </button>
                                 </div>
@@ -490,7 +491,7 @@
                 </div>
                 <div class="modal-footer">
                     <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Отмена</button>
-                    <button type="submit" class="btn btn-primary" onclick="console.log('Submit button clicked');">Сохранить настройки</button>
+                    <button type="submit" class="btn btn-primary">Сохранить настройки</button>
                 </div>
             </form>
         </div>
@@ -498,12 +499,12 @@
 </div>
 
 <!-- Модальное окно для просмотра всех дайджестов -->
-<div class="modal fade" id="digestsHistoryModal" tabindex="-1">
+<div class="modal fade" id="digestsHistoryModal" tabindex="-1" aria-labelledby="digestsHistoryModalLabel" aria-hidden="true">
     <div class="modal-dialog modal-xl">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title"><i class="fas fa-history"></i> История дайджестов</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                <h5 class="modal-title" id="digestsHistoryModalLabel"><i class="fas fa-history" aria-hidden="true"></i> История дайджестов</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
             </div>
             <div class="modal-body">
                 <div id="digestsHistoryContent">
@@ -523,13 +524,13 @@
 </div>
 
 <!-- Модальное окно настроек очистки данных -->
-<div class="modal fade" id="cleanupSettingsModal" tabindex="-1">
+<div class="modal fade" id="cleanupSettingsModal" tabindex="-1" aria-labelledby="cleanupSettingsModalLabel" aria-hidden="true">
     <div class="modal-dialog modal-lg">
         <div class="modal-content">
             <form id="cleanupSettingsForm">
                 <div class="modal-header">
-                    <h5 class="modal-title"><i class="fas fa-cogs"></i> Настройки системы</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                    <h5 class="modal-title" id="cleanupSettingsModalLabel"><i class="fas fa-cogs" aria-hidden="true"></i> Настройки системы</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
                 </div>
                 <div class="modal-body">
                     <div class="alert alert-info">
@@ -599,14 +600,14 @@
 </div>
 
 <!-- Модальное окно для просмотра содержимого дайджеста -->
-<div class="modal fade" id="digestContentModal" tabindex="-1">
+<div class="modal fade" id="digestContentModal" tabindex="-1" aria-labelledby="digestContentTitle" aria-hidden="true">
     <div class="modal-dialog modal-lg">
         <div class="modal-content">
             <div class="modal-header">
                 <h5 class="modal-title" id="digestContentTitle">
-                    <i class="fas fa-file-alt"></i> Содержимое дайджеста
+                    <i class="fas fa-file-alt" aria-hidden="true"></i> Содержимое дайджеста
                 </h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
             </div>
             <div class="modal-body">
                 <div id="digestContentBody" style="white-space: pre-wrap; font-family: monospace; max-height: 400px; overflow-y: auto;">
@@ -621,13 +622,13 @@
 </div>
 
 <!-- Модальное окно для редактирования названия чата -->
-<div class="modal fade" id="editChatNameModal" tabindex="-1">
+<div class="modal fade" id="editChatNameModal" tabindex="-1" aria-labelledby="editChatNameModalLabel" aria-hidden="true">
     <div class="modal-dialog">
         <div class="modal-content">
             <form id="editChatNameForm" method="post">
                 <div class="modal-header">
-                    <h5 class="modal-title"><i class="fas fa-edit"></i> Редактировать альтернативное название</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                    <h5 class="modal-title" id="editChatNameModalLabel"><i class="fas fa-edit" aria-hidden="true"></i> Редактировать альтернативное название</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
                 </div>
                 <div class="modal-body">
                     <div class="mb-3">
@@ -757,10 +758,10 @@ function displayQRCode(qrCodeDataUrl, timestamp) {
                 Код устарел — нажмите «Обновить» или дождитесь автообновления
             </div>
             <div class="d-flex gap-2 justify-content-center flex-wrap">
-                <button class="btn btn-outline-success btn-sm" onclick="refreshQRCode()" title="Обновить QR-код">
+                <button class="btn btn-outline-success btn-sm" onclick="refreshQRCode()" title="Обновить QR-код" aria-label="Обновить QR-код">
                     <i class="fas fa-sync"></i>
                 </button>
-                <button class="btn btn-outline-primary btn-sm" onclick="downloadQRCode()" title="Скачать QR-код">
+                <button class="btn btn-outline-primary btn-sm" onclick="downloadQRCode()" title="Скачать QR-код" aria-label="Скачать QR-код">
                     <i class="fas fa-download"></i>
                 </button>
             </div>
@@ -961,9 +962,6 @@ function startQRCodeMonitoring() {
                 setTimeout(() => location.reload(), 3000);
                 return;
             }
-
-            console.log(`[DEBUG] Status check ${checkCount}: DB=${result.whatsapp_connected}, Bridge=${result.bridge_connected}`);
-
         } catch (error) {
             console.error('Status check error:', error);
         }
@@ -1156,41 +1154,6 @@ function downloadQRCode() {
     } else {
         showToast('Сначала сгенерируйте QR-код', 'warning');
     }
-}
-
-function showToast(message, type = 'info') {
-    // Создаем toast уведомление
-    const toast = document.createElement('div');
-    toast.className = `toast align-items-center text-white bg-${type} border-0`;
-    toast.setAttribute('role', 'alert');
-    toast.innerHTML = `
-        <div class="d-flex">
-            <div class="toast-body"></div>
-            <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button>
-        </div>
-    `;
-    toast.querySelector('.toast-body').textContent = message;
-
-    // Добавляем в контейнер
-    let container = document.getElementById('toast-container');
-    if (!container) {
-        container = document.createElement('div');
-        container.id = 'toast-container';
-        container.className = 'toast-container position-fixed top-0 end-0 p-3';
-        container.style.zIndex = '1060';
-        document.body.appendChild(container);
-    }
-
-    container.appendChild(toast);
-
-    // Показываем toast
-    const bsToast = new bootstrap.Toast(toast, { delay: 5000 });
-    bsToast.show();
-
-    // Удаляем после скрытия
-    toast.addEventListener('hidden.bs.toast', () => {
-        toast.remove();
-    });
 }
 
 // Имена уже отслеживаемых чатов: chat_id -> отображаемое имя
@@ -1616,10 +1579,10 @@ function addPhone() {
     phoneItem.className = 'd-flex align-items-center mb-2 phone-item';
     phoneItem.innerHTML = `
         <input type="text" class="form-control me-2" name="phone_numbers"
-               placeholder="+1234567890">
+               placeholder="+1234567890" aria-label="Номер телефона">
         <input type="text" class="form-control me-2" name="phone_display_names"
-               placeholder="Отображаемое имя">
-        <button type="button" class="btn btn-outline-danger btn-sm" onclick="removePhone(this)">
+               placeholder="Отображаемое имя" aria-label="Отображаемое имя">
+        <button type="button" class="btn btn-outline-danger btn-sm" onclick="removePhone(this)" title="Удалить номер" aria-label="Удалить номер">
             <i class="fas fa-trash"></i>
         </button>
     `;
@@ -1746,30 +1709,4 @@ document.addEventListener('DOMContentLoaded', function() {
     });
 });
 </script>
-
-<style>
-#qr-container.has-qr {
-    border-color: #28a745;
-    background-color: #f8fff9;
-}
-
-.qr-code-display {
-    animation: fadeInUp 0.5s ease;
-}
-
-@keyframes fadeInUp {
-    from {
-        opacity: 0;
-        transform: translateY(20px);
-    }
-    to {
-        opacity: 1;
-        transform: translateY(0);
-    }
-}
-
-.fade-in-up {
-    animation: fadeInUp 0.5s ease;
-}
-</style>
 {% endblock %}

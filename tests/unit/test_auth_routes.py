@@ -76,7 +76,9 @@ class TestAdminLoginPost:
         assert "Invalid password" in response.text
         mock_verify_password.assert_called_once_with("wrong-password")
         mock_get_login_with_error.assert_called_once()
-        assert mock_get_login_with_error.call_args[0][1] == "Invalid admin password"
+        assert mock_get_login_with_error.call_args[0][1] == (
+            "Неверный пароль администратора"
+        )
 
 
 class TestAdminLogout:

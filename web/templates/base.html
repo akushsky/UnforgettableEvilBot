@@ -17,7 +17,7 @@
                 WhatsApp Digest Admin
             </a>
 
-            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav">
+            <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarNav" aria-label="Переключить навигацию">
                 <span class="navbar-toggler-icon"></span>
             </button>
 
@@ -29,9 +29,11 @@
                     <li class="nav-item">
                         <a class="nav-link" href="/admin/users"><i class="fas fa-users"></i> Пользователи</a>
                     </li>
+                    {% if docs_enabled %}
                     <li class="nav-item">
                         <a class="nav-link" href="/docs" target="_blank"><i class="fas fa-book"></i> API Docs</a>
                     </li>
+                    {% endif %}
                 </ul>
 
                 <div class="navbar-nav">
@@ -55,7 +57,7 @@
             {% for message in messages %}
                 <div class="alert alert-{{ message.type }} alert-dismissible fade show" role="alert">
                     {{ message.content }}
-                    <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+                    <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Закрыть"></button>
                 </div>
             {% endfor %}
         {% endif %}

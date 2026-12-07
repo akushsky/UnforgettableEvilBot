@@ -700,7 +700,7 @@ class TestExpiredSession:
         )
 
         assert response.status_code == 200
-        assert "Invalid admin password" in response.text
+        assert "Неверный пароль администратора" in response.text
 
 
 class TestLoginLockoutPage:

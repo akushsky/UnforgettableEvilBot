@@ -3,7 +3,6 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
-from fastapi.templating import Jinja2Templates
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -14,6 +13,7 @@ from app.core.repository_factory import repository_factory
 from app.database.connection import get_db
 from app.dependencies import get_whatsapp_service
 from app.models.database import User
+from app.web_templates import templates
 from config.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -24,7 +24,6 @@ router = APIRouter(
     dependencies=[Depends(get_admin_auth_dependency)],
     route_class=AdminAuthRoute,
 )
-templates = Jinja2Templates(directory="web/templates")
 
 
 @router.get("/users", response_class=HTMLResponse)

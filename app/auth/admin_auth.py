@@ -6,15 +6,12 @@ import time
 from fastapi import HTTPException, Request, Response, status
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.routing import APIRoute
-from fastapi.templating import Jinja2Templates
 
+from app.web_templates import templates
 from config.logging_config import get_logger
 from config.settings import settings
 
 logger = get_logger(__name__)
-
-# Templates for admin login
-templates = Jinja2Templates(directory="web/templates")
 
 # Stateless signed-cookie sessions: "<session_id>.<expires_at>.<hmac_sha256>".
 # They survive restarts and work under multiple workers; logout keeps a small

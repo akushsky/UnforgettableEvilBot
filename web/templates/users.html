@@ -104,16 +104,16 @@
                                                 <i class="fas fa-eye"></i>
                                             </a>
                                             {% if not user.whatsapp_connected %}
-                                                <button class="btn btn-sm btn-outline-success connect-whatsapp-btn" data-user-id="{{ user.id }}" title="Подключить WhatsApp">
+                                                <button class="btn btn-sm btn-outline-success connect-whatsapp-btn" data-user-id="{{ user.id }}" title="Подключить WhatsApp" aria-label="Подключить WhatsApp">
                                                     <i class="fab fa-whatsapp"></i>
                                                 </button>
                                             {% endif %}
                                             {% if user.is_active %}
-                                                <button class="btn btn-sm btn-outline-warning suspend-user-btn" data-user-id="{{ user.id }}" data-username="{{ user.username }}" title="Приостановить пользователя">
+                                                <button class="btn btn-sm btn-outline-warning suspend-user-btn" data-user-id="{{ user.id }}" data-username="{{ user.username }}" title="Приостановить пользователя" aria-label="Приостановить пользователя">
                                                     <i class="fas fa-pause"></i>
                                                 </button>
                                             {% else %}
-                                                <button class="btn btn-sm btn-outline-success resume-user-btn" data-user-id="{{ user.id }}" data-username="{{ user.username }}" title="Возобновить пользователя">
+                                                <button class="btn btn-sm btn-outline-success resume-user-btn" data-user-id="{{ user.id }}" data-username="{{ user.username }}" title="Возобновить пользователя" aria-label="Возобновить пользователя">
                                                     <i class="fas fa-play"></i>
                                                 </button>
                                             {% endif %}
@@ -140,15 +140,15 @@
 </div>
 
 <!-- Модальное окно создания пользователя -->
-<div class="modal fade" id="createUserModal" tabindex="-1">
+<div class="modal fade" id="createUserModal" tabindex="-1" aria-labelledby="createUserModalLabel" aria-hidden="true">
     <div class="modal-dialog modal-lg">
         <div class="modal-content">
             <form action="/admin/users/create" method="post">
                 <div class="modal-header">
-                    <h5 class="modal-title">
-                        <i class="fas fa-user-plus"></i> Создать нового пользователя
+                    <h5 class="modal-title" id="createUserModalLabel">
+                        <i class="fas fa-user-plus" aria-hidden="true"></i> Создать нового пользователя
                     </h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
                 </div>
                 <div class="modal-body">
                     <div class="row">
@@ -177,7 +177,7 @@
                         </label>
                         <div class="input-group">
                             <input type="password" class="form-control" id="password" name="password" required>
-                            <button class="btn btn-outline-secondary" type="button" onclick="togglePassword()">
+                            <button class="btn btn-outline-secondary" type="button" onclick="togglePassword()" title="Показать пароль" aria-label="Показать пароль">
                                 <i class="fas fa-eye" id="passwordIcon"></i>
                             </button>
                         </div>
@@ -208,14 +208,14 @@
 </div>
 
 <!-- Модальное окно отображения QR-кода -->
-<div class="modal fade" id="qrModal" tabindex="-1">
+<div class="modal fade" id="qrModal" tabindex="-1" aria-labelledby="qrModalLabel" aria-hidden="true">
     <div class="modal-dialog modal-lg">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title">
-                    <i class="fab fa-whatsapp"></i> Подключение WhatsApp
+                <h5 class="modal-title" id="qrModalLabel">
+                    <i class="fab fa-whatsapp" aria-hidden="true"></i> Подключение WhatsApp
                 </h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Закрыть"></button>
             </div>
             <div class="modal-body text-center">
                 <div id="qr-progress" class="progress mb-3" style="display: none;">
@@ -246,7 +246,7 @@
                             <p class="text-muted">Привязка через код (как «Связать по номеру телефона» в WhatsApp)</p>
                             <div class="input-group mb-3 mx-auto" style="max-width: 360px;">
                                 <span class="input-group-text">+</span>
-                                <input type="tel" class="form-control" id="pair-phone-input" placeholder="9725XXXXXXXX" autocomplete="tel">
+                                <input type="tel" class="form-control" id="pair-phone-input" placeholder="9725XXXXXXXX" autocomplete="tel" aria-label="Номер телефона">
                                 <button class="btn btn-success" type="button" onclick="requestPairingCode()">Получить код</button>
                             </div>
                             <div id="pair-code-result"></div>
@@ -729,15 +729,15 @@ async function suspendUser(userId, username) {
         });
 
         if (response.ok) {
-            showAlert('success', `Пользователь "${username}" успешно приостановлен`);
+            showToast(`Пользователь "${username}" успешно приостановлен`, 'success');
             setTimeout(() => location.reload(), 1500);
         } else {
             const error = await response.json();
-            showAlert('danger', `Ошибка при приостановке пользователя: ${error.detail}`);
+            showToast(`Ошибка при приостановке пользователя: ${error.detail}`, 'danger');
         }
     } catch (error) {
         console.error('Error suspending user:', error);
-        showAlert('danger', 'Ошибка при приостановке пользователя');
+        showToast('Ошибка при приостановке пользователя', 'danger');
     }
 }
 
@@ -755,35 +755,16 @@ async function resumeUser(userId, username) {
         });
 
         if (response.ok) {
-            showAlert('success', `Пользователь "${username}" успешно возобновлен`);
+            showToast(`Пользователь "${username}" успешно возобновлен`, 'success');
             setTimeout(() => location.reload(), 1500);
         } else {
             const error = await response.json();
-            showAlert('danger', `Ошибка при возобновлении пользователя: ${error.detail}`);
+            showToast(`Ошибка при возобновлении пользователя: ${error.detail}`, 'danger');
         }
     } catch (error) {
         console.error('Error resuming user:', error);
-        showAlert('danger', 'Ошибка при возобновлении пользователя');
+        showToast('Ошибка при возобновлении пользователя', 'danger');
     }
-}
-
-function showAlert(type, message) {
-    const alertContainer = document.createElement('div');
-    alertContainer.className = `alert alert-${type} alert-dismissible fade show position-fixed`;
-    alertContainer.style.cssText = 'top: 20px; right: 20px; z-index: 9999; min-width: 300px;';
-    alertContainer.innerHTML = `
-        <span class="alert-message"></span>
-        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
-    `;
-    alertContainer.querySelector('.alert-message').textContent = message;
-
-    document.body.appendChild(alertContainer);
-
-    setTimeout(() => {
-        if (alertContainer.parentNode) {
-            alertContainer.remove();
-        }
-    }, 5000);
 }
 
 const CREATE_ERROR_MESSAGES = {
@@ -796,7 +777,7 @@ const CREATE_ERROR_MESSAGES = {
 function handleCreateErrorParam() {
     const code = new URLSearchParams(window.location.search).get('error');
     if (!code) return;
-    showAlert('danger', CREATE_ERROR_MESSAGES[code] || 'Не удалось создать пользователя. Проверьте данные и попробуйте ещё раз.');
+    showToast(CREATE_ERROR_MESSAGES[code] || 'Не удалось создать пользователя. Проверьте данные и попробуйте ещё раз.', 'danger');
     const modalEl = document.getElementById('createUserModal');
     if (modalEl && window.bootstrap) {
         new bootstrap.Modal(modalEl).show();
@@ -810,25 +791,4 @@ if (document.readyState === 'loading') {
     handleCreateErrorParam();
 }
 </script>
-
-<style>
-.avatar-circle {
-    width: 40px;
-    height: 40px;
-    border-radius: 50%;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-weight: bold;
-}
-
-.qr-code-display {
-    max-width: 300px;
-    margin: 0 auto;
-}
-
-.progress {
-    height: 5px;
-}
-</style>
 {% endblock %}

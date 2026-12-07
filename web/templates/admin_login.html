@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ru">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Admin Login - WhatsApp Digest System</title>
+    <title>Вход для администратора - WhatsApp Digest System</title>
     <style>
         * {
             margin: 0;
@@ -115,7 +115,7 @@
 </head>
 <body>
     <div class="login-container">
-        <div class="logo">🔐 Admin Access</div>
+        <div class="logo">🔐 Вход для администратора</div>
         <div class="subtitle">WhatsApp Digest System</div>
 
         {% if error %}
@@ -126,14 +126,14 @@
 
         <form method="POST" action="/admin/login">
             <div class="form-group">
-                <label for="password">Admin Password</label>
+                <label for="password">Пароль администратора</label>
                 <input type="password" id="password" name="password" required autocomplete="current-password">
             </div>
-            <button type="submit" class="btn">Login</button>
+            <button type="submit" class="btn">Войти</button>
         </form>
 
         <div class="info">
-            <strong>Note:</strong> This is the admin interface for managing users, monitoring system status, and configuring the WhatsApp Digest System.
+            <strong>Примечание:</strong> Это административный интерфейс для управления пользователями, мониторинга состояния системы и настройки WhatsApp Digest System.
         </div>
     </div>
 </body>

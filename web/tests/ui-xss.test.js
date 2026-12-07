@@ -235,6 +235,7 @@ test('user_detail: showError renders the message as text', () => {
 
 test('user_detail: showToast renders the message as text', () => {
   const { window } = makeDom(USER_DETAIL_DOM);
+  window.eval(fs.readFileSync(ADMIN_JS, 'utf8'));
   window.eval(extractInlineScript('user_detail.html'));
   window.showToast(HOSTILE, 'danger');
   const toast = window.document.querySelector('#toast-container .toast');
@@ -254,19 +255,21 @@ test('users: showError renders the message as text', () => {
   assert.ok(container.textContent.includes(HOSTILE));
 });
 
-test('users: showAlert renders the message as text', () => {
+test('users: showToast renders the message as text', () => {
   const { window } = makeDom(USERS_DOM);
+  window.eval(fs.readFileSync(ADMIN_JS, 'utf8'));
   window.eval(extractInlineScript('users.html'));
-  window.showAlert('danger', HOSTILE);
-  const alert = window.document.querySelector('.alert');
-  assert.ok(alert, 'alert was rendered');
+  window.showToast(HOSTILE, 'danger');
+  const toast = window.document.querySelector('#toast-container .toast');
+  assert.ok(toast, 'toast was rendered');
   assert.equal(window.__xss, undefined);
-  assertNoDangerousMarkup(alert, 'showAlert');
-  assert.ok(alert.textContent.includes(HOSTILE));
+  assertNoDangerousMarkup(toast, 'showToast');
+  assert.equal(toast.querySelector('.toast-body').textContent, HOSTILE);
 });
 
 test('users: suspend button uses data attributes and calls the endpoint', async () => {
   const { window, fetchCalls } = makeDom(USERS_DOM);
+  window.eval(fs.readFileSync(ADMIN_JS, 'utf8'));
   window.eval(extractInlineScript('users.html'));
   const btn = window.document.createElement('button');
   btn.className = 'suspend-user-btn';
@@ -278,27 +281,26 @@ test('users: suspend button uses data attributes and calls the endpoint', async 
   await flush();
 
   assert.equal(window.__xss, undefined);
-  assert.equal(fetchCalls.length, 1, 'suspend endpoint was not called');
-  assert.equal(fetchCalls[0].url, '/admin/users/7/suspend');
-  assert.equal(fetchCalls[0].options.method, 'POST');
+  const suspendCalls = fetchCalls.filter(
+    (c) => c.url === '/admin/users/7/suspend'
+  );
+  assert.equal(suspendCalls.length, 1, 'suspend endpoint was not called');
+  assert.equal(suspendCalls[0].options.method, 'POST');
 
-  const alert = window.document.querySelector('.alert');
-  assert.ok(alert, 'result alert was rendered');
-  assert.ok(alert.textContent.includes(HOSTILE));
-  assertNoDangerousMarkup(alert, 'suspend result alert');
+  const toast = window.document.querySelector('#toast-container .toast');
+  assert.ok(toast, 'result toast was rendered');
+  assert.ok(toast.textContent.includes(HOSTILE));
+  assertNoDangerousMarkup(toast, 'suspend result toast');
 });
 
-test('admin.js: AdminPanel.showToast renders the message as text', () => {
+test('admin.js: showToast renders the message as text', () => {
   const { window } = makeDom('<div id="toast-container"></div>');
-  window.eval(
-    fs.readFileSync(ADMIN_JS, 'utf8') + '\n;window.__adminPanel = adminPanel;'
-  );
-  const adminPanel = window.__adminPanel;
-  assert.ok(adminPanel, 'adminPanel instance exists');
-  adminPanel.showToast(HOSTILE, 'danger');
+  window.eval(fs.readFileSync(ADMIN_JS, 'utf8'));
+  assert.equal(typeof window.showToast, 'function', 'global showToast exists');
+  window.showToast(HOSTILE, 'danger');
   const toast = window.document.querySelector('#toast-container .toast');
   assert.ok(toast, 'toast was rendered');
   assert.equal(window.__xss, undefined);
-  assertNoDangerousMarkup(toast, 'AdminPanel.showToast');
+  assertNoDangerousMarkup(toast, 'admin.js showToast');
   assert.equal(toast.querySelector('.toast-body').textContent, HOSTILE);
 });

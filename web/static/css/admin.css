@@ -359,3 +359,125 @@ body {
     50% { opacity: 0.6; }
     100% { opacity: 1; }
 }
+
+/* ============================================================
+   Dashboard page (was inline in dashboard.html)
+   ============================================================ */
+
+.hero-section {
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    color: white;
+    padding: 4rem 0;
+}
+
+.stat-card {
+    transition: transform 0.2s;
+    border: none;
+    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+}
+
+.stat-card:hover {
+    transform: translateY(-5px);
+}
+
+.stat-icon {
+    font-size: 2.5rem;
+    opacity: 0.8;
+}
+
+.quick-action-card {
+    transition: all 0.3s;
+    border: none;
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+}
+
+.quick-action-card:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 8px 16px rgba(0, 0, 0, 0.15);
+}
+
+.health-indicator {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    display: inline-block;
+    margin-right: 8px;
+}
+
+.health-healthy { background-color: #28a745; }
+.health-warning { background-color: #ffc107; }
+.health-error { background-color: #dc3545; }
+
+.recent-activity {
+    max-height: 300px;
+    overflow-y: auto;
+}
+
+.activity-item {
+    border-left: 3px solid #007bff;
+    padding-left: 15px;
+    margin-bottom: 15px;
+}
+
+.activity-item.success {
+    border-left-color: #28a745;
+}
+
+.activity-item.warning {
+    border-left-color: #ffc107;
+}
+
+.activity-item.error {
+    border-left-color: #dc3545;
+}
+
+.updating {
+    animation: pulse 0.6s ease-in-out;
+}
+
+@keyframes pulse {
+    0% { opacity: 1; }
+    50% { opacity: 0.7; }
+    100% { opacity: 1; }
+}
+
+/* ============================================================
+   Users page (was inline in users.html)
+   ============================================================ */
+
+.qr-code-display {
+    max-width: 300px;
+    margin: 0 auto;
+}
+
+.progress {
+    height: 5px;
+}
+
+/* ============================================================
+   User detail page (was inline in user_detail.html)
+   ============================================================ */
+
+#qr-container.has-qr {
+    border-color: #28a745;
+    background-color: #f8fff9;
+}
+
+.qr-code-display {
+    animation: fadeInUp 0.5s ease;
+}
+
+@keyframes fadeInUp {
+    from {
+        opacity: 0;
+        transform: translateY(20px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.fade-in-up {
+    animation: fadeInUp 0.5s ease;
+}

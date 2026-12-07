@@ -152,7 +152,9 @@ async def admin_login(request: Request, password: str = Form(...)):
                 retry_after = int((exc.headers or {}).get("Retry-After", "60"))
                 return _login_lockout_page(request, retry_after)
             raise
-        return get_admin_login_page_with_error(request, "Invalid admin password")
+        return get_admin_login_page_with_error(
+            request, "Неверный пароль администратора"
+        )
 
 
 @router.get("/logout")
