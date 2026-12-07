@@ -75,6 +75,16 @@ def make_monitor(responses, telegram, **kwargs) -> BridgeAlertMonitor:
     )
 
 
+@pytest.fixture
+def openai_counters():
+    """Patch the global openai_monitor; returns the mock for mutation."""
+    monitor = Mock()
+    monitor.metrics = Mock(failed_requests=0, successful_requests=0)
+    monitor.recent_requests = []
+    with patch("app.core.openai_monitoring.openai_monitor", monitor):
+        yield monitor
+
+
 def ok(text: str) -> dict:
     return {"ok": True, "error": None, "text": text}
 
@@ -360,3 +370,169 @@ class TestNeverRaises:
         monitor.check_once = wrapped
         await monitor.run()
         assert calls == 2
+
+
+class TestOpenAIFailureRule:
+    async def test_first_poll_baselines_without_alert(
+        self, admin_recipient, openai_counters
+    ):
+        openai_counters.metrics.failed_requests = 20
+        monitor = make_monitor([ok(exposition())], admin_recipient)
+        await monitor.check_once()
+        admin_recipient.send_notification.assert_not_called()
+
+    async def test_delta_below_threshold_no_alert(
+        self, admin_recipient, openai_counters
+    ):
+        monitor = make_monitor([ok(exposition())] * 2, admin_recipient)
+        await monitor.check_once()
+        openai_counters.metrics.failed_requests = 4
+        await monitor.check_once()
+        admin_recipient.send_notification.assert_not_called()
+
+    async def test_delta_at_threshold_alerts(self, admin_recipient, openai_counters):
+        openai_counters.recent_requests.append(
+            {
+                "success": False,
+                "error": "insufficient_quota: balance is empty",
+            }
+        )
+        monitor = make_monitor([ok(exposition())] * 2, admin_recipient)
+        await monitor.check_once()
+        openai_counters.metrics.failed_requests = 5
+        await monitor.check_once()
+        assert admin_recipient.send_notification.call_count == 1
+        message = admin_recipient.send_notification.call_args[0][1]
+        assert "+5" in message
+        assert "insufficient_quota" in message
+
+    async def test_cooldown_suppresses_repeat(self, admin_recipient, openai_counters):
+        monitor = make_monitor(
+            [ok(exposition())] * 3, admin_recipient, cooldown_seconds=3600
+        )
+        await monitor.check_once()
+        openai_counters.metrics.failed_requests = 5
+        await monitor.check_once()
+        openai_counters.metrics.failed_requests = 11
+        await monitor.check_once()
+        assert admin_recipient.send_notification.call_count == 1
+
+    async def test_resolved_once_when_requests_succeed(
+        self, admin_recipient, openai_counters
+    ):
+        monitor = make_monitor([ok(exposition())] * 4, admin_recipient)
+        await monitor.check_once()
+        openai_counters.metrics.failed_requests = 5
+        await monitor.check_once()  # fires
+        openai_counters.metrics.successful_requests = 1
+        await monitor.check_once()  # delta 0, successes grew: resolved
+        openai_counters.metrics.successful_requests = 2
+        await monitor.check_once()  # no second resolved
+        assert admin_recipient.send_notification.call_count == 2
+        resolved = admin_recipient.send_notification.call_args[0][1]
+        assert "✅" in resolved
+
+    async def test_no_resolved_without_new_successes(
+        self, admin_recipient, openai_counters
+    ):
+        monitor = make_monitor([ok(exposition())] * 3, admin_recipient)
+        await monitor.check_once()
+        openai_counters.metrics.failed_requests = 5
+        await monitor.check_once()  # fires
+        await monitor.check_once()  # delta 0, nothing succeeded: quiet
+        assert admin_recipient.send_notification.call_count == 1
+
+    async def test_counter_reset_rebaselines(self, admin_recipient, openai_counters):
+        openai_counters.metrics.failed_requests = 10
+        monitor = make_monitor([ok(exposition())] * 4, admin_recipient)
+        await monitor.check_once()  # baseline 10
+        openai_counters.metrics.failed_requests = 2
+        await monitor.check_once()  # reset: silent re-baseline
+        openai_counters.metrics.failed_requests = 4
+        await monitor.check_once()  # +2 vs new baseline: still quiet
+        admin_recipient.send_notification.assert_not_called()
+        openai_counters.metrics.failed_requests = 9
+        await monitor.check_once()  # +5: alert
+        assert admin_recipient.send_notification.call_count == 1
+
+    async def test_disabled_skips_rule(self, admin_recipient, openai_counters):
+        with patch.object(settings, "OPENAI_ALERT_ENABLED", False):
+            monitor = make_monitor([ok(exposition())] * 2, admin_recipient)
+            await monitor.check_once()
+            openai_counters.metrics.failed_requests = 99
+            await monitor.check_once()
+        admin_recipient.send_notification.assert_not_called()
+
+    async def test_error_text_redacted_and_truncated(
+        self, admin_recipient, openai_counters
+    ):
+        openai_counters.recent_requests.append(
+            {
+                "success": False,
+                "error": "401 invalid key sk-supersecretvalue123 " + "x" * 300,
+            }
+        )
+        monitor = make_monitor([ok(exposition())] * 2, admin_recipient)
+        await monitor.check_once()
+        openai_counters.metrics.failed_requests = 5
+        await monitor.check_once()
+        message = admin_recipient.send_notification.call_args[0][1]
+        assert "sk-supersecretvalue123" not in message
+        assert "sk-***" in message
+        assert "x" * 201 not in message
+
+    async def test_counters_unavailable_bridge_rules_still_work(self, admin_recipient):
+        with patch("app.core.openai_monitoring.openai_monitor", object()):
+            monitor = make_monitor(
+                [
+                    ok(exposition(undecryptable=0)),
+                    ok(exposition(undecryptable=3)),
+                ],
+                admin_recipient,
+            )
+            await monitor.check_once()
+            await monitor.check_once()
+        assert admin_recipient.send_notification.call_count == 1
+        assert (
+            "недешифруемые" in admin_recipient.send_notification.call_args[0][1].lower()
+        )
+
+
+class TestOpenAIDuringBridgeOutage:
+    """The OpenAI rule runs on every poll, even when the bridge is down."""
+
+    async def _assert_openai_alerted(self, admin_recipient):
+        assert admin_recipient.send_notification.call_count == 1
+        assert "OpenAI" in admin_recipient.send_notification.call_args[0][1]
+
+    async def test_alert_fires_when_client_raises(
+        self, admin_recipient, openai_counters
+    ):
+        monitor = make_monitor(
+            [RuntimeError("boom"), RuntimeError("boom")], admin_recipient
+        )
+        await monitor.check_once()
+        openai_counters.metrics.failed_requests = 5
+        await monitor.check_once()
+        await self._assert_openai_alerted(admin_recipient)
+
+    async def test_alert_fires_when_result_not_ok(
+        self, admin_recipient, openai_counters
+    ):
+        monitor = make_monitor([fail(), fail()], admin_recipient)
+        await monitor.check_once()
+        openai_counters.metrics.failed_requests = 5
+        await monitor.check_once()
+        await self._assert_openai_alerted(admin_recipient)
+
+    async def test_alert_fires_when_metrics_unparseable(
+        self, admin_recipient, openai_counters
+    ):
+        monitor = make_monitor(
+            [ok("totally {{{ not prometheus"), ok("totally {{{ not prometheus")],
+            admin_recipient,
+        )
+        await monitor.check_once()
+        openai_counters.metrics.failed_requests = 5
+        await monitor.check_once()
+        await self._assert_openai_alerted(admin_recipient)

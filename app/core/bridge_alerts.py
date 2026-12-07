@@ -1,17 +1,19 @@
-"""API-side monitor for the bridge's Prometheus metrics.
+"""API-side monitor for the bridge's Prometheus metrics and the OpenAI failure counter.
 
 The bridge counts undecryptable inbound drops, outbox backlog and
-reconnects on GET /metrics, but nothing read the endpoint. This monitor
-polls it and notifies the admin on Telegram (ADMIN_USER_ID, same recipient
-mechanism as the digest scheduler) when the numbers show trouble, with a
-per-key cooldown and one "resolved" notification when a persistent
-condition clears.
+reconnects on GET /metrics, and the API counts failed OpenAI requests
+in-process, but nothing surfaced either signal. This monitor polls the
+endpoint, diffs the OpenAI counter, and notifies the admin on Telegram
+(ADMIN_USER_ID, same recipient mechanism as the digest scheduler) when
+the numbers show trouble, with a per-key cooldown and one "resolved"
+notification when a persistent condition clears.
 
-State is in-memory only: the bridge's counters are process-lifetime too,
-so a restart on either side simply re-baselines.
+State is in-memory only: the counters are process-lifetime too, so a
+restart on either side simply re-baselines.
 """
 
 import asyncio
+import re
 import time
 from datetime import UTC, datetime
 
@@ -89,6 +91,13 @@ class BridgeAlertMonitor:
         # user_ids whose outbox gauge was present on the previous poll
         self._outbox_known: set[str] = set()
         self._unreachable_strikes = 0
+        # OpenAI failed_requests counter at the previous poll. A series
+        # that has never been seen is baselined silently; a value below
+        # the baseline means the API restarted.
+        self._openai_failed_baseline: int | None = None
+        # successful_requests value recorded when the failure alert
+        # fired; growth past it means OpenAI recovered.
+        self._openai_success_at_alert: int | None = None
         # alert keys currently firing -> last notification time (monotonic)
         self._active: set[str] = set()
         self._last_notified: dict[str, float] = {}
@@ -110,37 +119,48 @@ class BridgeAlertMonitor:
         self.is_running = False
 
     async def check_once(self) -> None:
-        """Poll the bridge once and evaluate every alert rule."""
+        """Poll once and evaluate every alert rule.
+
+        The bridge rules and the OpenAI rule are independent signals: a
+        bridge outage must not silence the OpenAI check, and a broken
+        OpenAI counter must not break the bridge rules.
+        """
         try:
-            try:
-                result = await self.whatsapp_service.get_metrics_text()
-            except Exception as e:
-                await self._handle_unreachable(str(e))
-                return
-            if not result.get("ok"):
-                await self._handle_unreachable(
-                    str(result.get("error") or "unknown error")
-                )
-                return
-            try:
-                samples = parse_metrics(result.get("text") or "")
-            except Exception as e:
-                await self._handle_unreachable(f"metrics parse error: {e}")
-                return
-
-            if self._unreachable_strikes:
-                self._unreachable_strikes = 0
-                await self._resolve(
-                    "unreachable",
-                    "✅ **Мост WhatsApp снова доступен**\n\n"
-                    "📡 GET /metrics отвечает\n"
-                    f"⏰ {_timestamp()} UTC",
-                )
-
-            await self._check_counters(samples)
-            await self._check_outbox(samples)
+            await self._check_bridge()
         except Exception as e:
             logger.error(f"Bridge alert check failed: {e}")
+        try:
+            await self._check_openai()
+        except Exception as e:
+            logger.error(f"OpenAI alert check failed: {e}")
+
+    async def _check_bridge(self) -> None:
+        """Poll the bridge's GET /metrics and evaluate the bridge rules."""
+        try:
+            result = await self.whatsapp_service.get_metrics_text()
+        except Exception as e:
+            await self._handle_unreachable(str(e))
+            return
+        if not result.get("ok"):
+            await self._handle_unreachable(str(result.get("error") or "unknown error"))
+            return
+        try:
+            samples = parse_metrics(result.get("text") or "")
+        except Exception as e:
+            await self._handle_unreachable(f"metrics parse error: {e}")
+            return
+
+        if self._unreachable_strikes:
+            self._unreachable_strikes = 0
+            await self._resolve(
+                "unreachable",
+                "✅ **Мост WhatsApp снова доступен**\n\n"
+                "📡 GET /metrics отвечает\n"
+                f"⏰ {_timestamp()} UTC",
+            )
+
+        await self._check_counters(samples)
+        await self._check_outbox(samples)
 
     async def _check_counters(self, samples: dict[MetricKey, float]) -> None:
         """Rising-counter rules: undecryptable drops and reconnects."""
@@ -234,6 +254,77 @@ class BridgeAlertMonitor:
                 f"⏰ {_timestamp()} UTC",
             )
         self._outbox_known = seen
+
+    async def _check_openai(self) -> None:
+        """OpenAI rule: a burst of new failed_requests alerts the admin.
+
+        The balance cannot be read through the API, so a rising failure
+        counter is the only signal (e.g. the money ran out). The first
+        poll baselines silently; a counter lower than the baseline means
+        the API restarted and re-baselines without alerting. Resolved
+        fires once when the delta is zero and successful_requests has
+        grown since the alert was raised.
+        """
+        if not settings.OPENAI_ALERT_ENABLED:
+            return
+        from app.core.openai_monitoring import openai_monitor
+
+        metrics = openai_monitor.metrics
+        failed = metrics.failed_requests
+        succeeded = metrics.successful_requests
+
+        baseline = self._openai_failed_baseline
+        self._openai_failed_baseline = failed
+        if baseline is None:
+            return
+        if failed < baseline:
+            self._openai_success_at_alert = succeeded
+            return
+
+        delta = failed - baseline
+        if delta >= settings.OPENAI_ALERT_FAILURE_DELTA:
+            self._openai_success_at_alert = succeeded
+            error = self._last_openai_error(
+                getattr(openai_monitor, "recent_requests", None) or []
+            )
+            await self._alert(
+                "openai_failures", self._openai_message(delta, failed, error)
+            )
+        elif (
+            delta == 0
+            and self._openai_success_at_alert is not None
+            and succeeded > self._openai_success_at_alert
+        ):
+            self._openai_success_at_alert = None
+            await self._resolve(
+                "openai_failures",
+                "✅ **OpenAI снова отвечает**\n\n"
+                "📡 Запросы к OpenAI проходят успешно\n"
+                f"⏰ {_timestamp()} UTC",
+            )
+
+    @staticmethod
+    def _last_openai_error(recent_requests: list[dict]) -> str:
+        """Error text of the most recent failed request, secrets redacted."""
+        for req in reversed(recent_requests):
+            if not req.get("success", True):
+                error = re.sub(r"sk-[\w-]+", "sk-***", str(req.get("error") or ""))
+                return error[:200]
+        return ""
+
+    @staticmethod
+    def _openai_message(delta: int, failed: int, error: str) -> str:
+        message = (
+            f"🔥 **OpenAI: массовые ошибки запросов**\n\n"
+            f"❌ Ошибок с прошлой проверки: +{delta} (всего {failed})\n"
+        )
+        if error:
+            message += f"💬 Последняя ошибка: {error}\n"
+        message += (
+            f"⏰ {_timestamp()} UTC\n\n"
+            f"💡 Проверьте баланс и лимиты аккаунта OpenAI."
+        )
+        return message
 
     async def _handle_unreachable(self, error: str) -> None:
         self._unreachable_strikes += 1

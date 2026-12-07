@@ -137,6 +137,16 @@ class Settings:
             os.getenv("BRIDGE_ALERT_COOLDOWN_SECONDS", "3600")
         )
 
+        # OpenAI failure alerting: the account balance cannot be read
+        # through the API, so a burst of failed requests is the signal
+        # that something is wrong.
+        self.OPENAI_ALERT_ENABLED = (
+            os.getenv("OPENAI_ALERT_ENABLED", "true").lower() == "true"
+        )
+        self.OPENAI_ALERT_FAILURE_DELTA = int(
+            os.getenv("OPENAI_ALERT_FAILURE_DELTA", "5")
+        )
+
         # WhatsApp Business API settings
         self.WHATSAPP_ACCESS_TOKEN = os.getenv("WHATSAPP_ACCESS_TOKEN")
         self.WHATSAPP_PHONE_NUMBER_ID = os.getenv("WHATSAPP_PHONE_NUMBER_ID")
