@@ -201,6 +201,37 @@ session took over — log the other session out or re-pair. Reconnect budget is
 `MAX_RECONNECTS_PER_HOUR` (default 20) per hour before the session goes
 `degraded`.
 
+### Issue: inbound messages are silently dropped (`unknown prekey`, `no sender key record`)
+**Symptoms**: `bridge_messages_skipped_total{reason="undecryptable"}` grows; `bridge.log`
+shows `failed to decrypt message` with `SignalError: decryptPreKey failed: unknown prekey`
+(`messageType: pkmsg`) or `SignalError: no sender key record` (`messageType: skmsg`).
+Senders retry 2-4 times and every attempt fails. Chats look busy on the phone while the
+digest stays thin. The bridge alert monitor reports undecryptable drops on Telegram.
+
+**Root cause seen on 2026-12-07**: a "reset Signal state" run (deleting `session-*`,
+`sender-key-*`, `pre-key-*` while keeping `creds.json`) removed the local private halves
+of one-time pre-keys that the WhatsApp server still hands out to senders. The server keeps
+its own pre-key set per device; Baileys re-uploads only when the server count is low
+(`uploadPreKeysToServerIfRequired`), and `digestKeyBundle` only checks that the server
+answered. Fresh uploads do not evict the stale keys, so every new session keeps failing.
+122 messages were lost in 24 hours, 55 of them in monitored chats.
+
+**Do not** reset Signal state without re-pairing. It does not clear the server-side keys and
+it creates this failure.
+
+**Fix**: re-pair the device.
+1. Unlink the linked device in WhatsApp on the phone (Settings -> Linked devices -> Log out).
+2. Back up the session folder:
+   `docker exec "$CID" tar -C /app -czf - whatsapp_sessions > "$B/whatsapp_sessions.tgz"`.
+3. `POST /disconnect/<userId>`, move the session folder aside, `POST /cleanup/<userId>`,
+   then `POST /initialize/<userId>` and scan the QR from the admin UI.
+   `/cleanup` resets the pairing budget and the `pairing_blocked` state. Since `32905c0`
+   `start()` no longer reuses a socket that still holds old creds in memory, but a real
+   `pairing_blocked` (for example 428 or 516 from WhatsApp) still needs it.
+4. After pairing, watch `bridge_messages_skipped_total{reason="undecryptable"}` for an hour.
+   A few `no sender key record` failures in group chats right after re-pairing are expected
+   while sender keys are redistributed.
+
 ## Support
 
 If issues persist after following this guide:
