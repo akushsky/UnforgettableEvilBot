@@ -19,6 +19,7 @@ BRIDGE_TIMEOUTS = {
     "chats": 30.0,
     "disconnect": 10.0,
     "reconnect": 10.0,
+    "cleanup": 15.0,
     "metrics": 5.0,
 }
 
@@ -171,6 +172,12 @@ class WhatsAppService:
             f"/disconnect/{user_id}",
             timeout=BRIDGE_TIMEOUTS["disconnect"],
             **kwargs,
+        )
+
+    async def cleanup_session(self, user_id: int) -> dict:
+        """Delete the user's bridge session so they can pair again."""
+        return await self._request(
+            "POST", f"/cleanup/{user_id}", timeout=BRIDGE_TIMEOUTS["cleanup"]
         )
 
     async def reconnect(self, user_id: int, reason: str | None = None) -> dict:

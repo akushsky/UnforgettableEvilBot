@@ -67,7 +67,9 @@ def unauthenticated_client(mock_db):
 )
 def test_admin_routes_require_authentication(method, path, unauthenticated_client):
     """Test that admin user routes redirect to login without a session."""
-    response = getattr(unauthenticated_client, method)(path)
+    response = getattr(unauthenticated_client, method)(
+        path, headers={"Accept": "text/html"}
+    )
 
     assert response.status_code == 303
     assert response.headers["location"] == "/admin/login"
@@ -120,8 +122,8 @@ def test_create_user_success(mock_repo_factory, client, mock_db):
 
 
 @patch("app.api.user_routes.repository_factory")
-def test_create_user_duplicate_returns_400(mock_repo_factory, client, mock_db):
-    """Test POST /admin/users/create returns 400 when user already exists."""
+def test_create_user_duplicate_redirects_with_exists(mock_repo_factory, client):
+    """Test POST /admin/users/create redirects with error=exists on duplicates."""
     mock_user_repo = Mock()
     existing_user = Mock()
     mock_user_repo.get_by_username.return_value = existing_user
@@ -136,7 +138,8 @@ def test_create_user_duplicate_returns_400(mock_repo_factory, client, mock_db):
         },
     )
 
-    assert response.status_code == 400
+    assert response.status_code == 303
+    assert response.headers.get("location") == "/admin/users?error=exists"
     mock_user_repo.get_by_username.assert_called_once()
 
 

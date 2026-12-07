@@ -42,7 +42,9 @@ def client(mock_db):
 def test_admin_chat_routes_require_authentication():
     """Test that admin chat routes redirect to login without a session."""
     with TestClient(app, follow_redirects=False) as unauthenticated_client:
-        response = unauthenticated_client.get("/admin/users/1/chats")
+        response = unauthenticated_client.get(
+            "/admin/users/1/chats", headers={"Accept": "text/html"}
+        )
 
     assert response.status_code == 303
     assert response.headers["location"] == "/admin/login"
@@ -52,7 +54,9 @@ def test_admin_chat_routes_require_authentication():
 def test_generate_digest_requires_authentication(mock_repo_factory):
     """Digest generation burns AI budget, so it must not run unauthenticated."""
     with TestClient(app, follow_redirects=False) as unauthenticated_client:
-        response = unauthenticated_client.post("/admin/users/1/digest/generate")
+        response = unauthenticated_client.post(
+            "/admin/users/1/digest/generate", headers={"Accept": "text/html"}
+        )
 
     assert response.status_code == 303
     assert response.headers["location"] == "/admin/login"
@@ -516,7 +520,9 @@ def test_pair_code_requires_authentication():
     """Pair-code must not run unauthenticated."""
     with TestClient(app, follow_redirects=False) as unauthenticated_client:
         response = unauthenticated_client.post(
-            "/admin/users/1/pair-code", json={"phone": "972501234567"}
+            "/admin/users/1/pair-code",
+            json={"phone": "972501234567"},
+            headers={"Accept": "text/html"},
         )
 
     assert response.status_code == 303
@@ -841,6 +847,14 @@ def test_storage_stats(mock_repo_factory, mock_cleanup, client):
     """Test GET /admin/storage/stats returns storage statistics."""
     mock_cleanup.get_storage_stats = AsyncMock(
         return_value={"total_messages": 100, "storage_mb": 50}
+    )
+    mock_cleanup.preview_cleanup = AsyncMock(
+        return_value={
+            "messages_to_delete": 0,
+            "digests_to_delete": 0,
+            "system_logs_to_delete": 0,
+            "retention_hours": 24,
+        }
     )
 
     response = client.get("/admin/storage/stats")

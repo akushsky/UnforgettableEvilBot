@@ -1,11 +1,13 @@
+import re
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.auth.admin_auth import get_admin_auth_dependency
+from app.auth.admin_auth import AdminAuthRoute, get_admin_auth_dependency
 from app.auth.security import get_password_hash
 from app.core.digest_delivery import can_generate_immediate_digest
 from app.core.repository_factory import repository_factory
@@ -20,6 +22,7 @@ router = APIRouter(
     prefix="/admin",
     tags=["web-admin"],
     dependencies=[Depends(get_admin_auth_dependency)],
+    route_class=AdminAuthRoute,
 )
 templates = Jinja2Templates(directory="web/templates")
 
@@ -31,6 +34,11 @@ async def users_page(request: Request, db: Session = Depends(get_db)):
     return templates.TemplateResponse(request, "users.html", context={"users": users})
 
 
+def _users_error(code: str) -> RedirectResponse:
+    """303 back to the user list with a UI-consumable error code."""
+    return RedirectResponse(url=f"/admin/users?error={code}", status_code=303)
+
+
 @router.post("/users/create")
 async def create_user(
     username: str = Form(...),
@@ -39,20 +47,35 @@ async def create_user(
     db: Session = Depends(get_db),
 ):
     """Create a new user"""
-    existing_user = repository_factory.get_user_repository().get_by_username(
-        db, username
-    )
+    username = username.strip()
+    if not 1 <= len(username) <= 50:
+        return _users_error("invalid_username")
+
+    if len(email) > 100 or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
+        return _users_error("invalid_email")
+
+    if len(password) < 8:
+        return _users_error("weak_password")
+
+    user_repository = repository_factory.get_user_repository()
+    existing_user = user_repository.get_by_username(db, username)
     if not existing_user:
-        existing_user = repository_factory.get_user_repository().get_by_email(db, email)
+        existing_user = user_repository.get_by_email(db, email)
 
     if existing_user:
-        raise HTTPException(status_code=400, detail="User already exists")
+        return _users_error("exists")
 
     hashed_password = get_password_hash(password)
     new_user = User(username=username, email=email, hashed_password=hashed_password)
 
     db.add(new_user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # A concurrent request took the same username or email — the unique
+        # constraint turned the race into a conflict, so report "exists".
+        db.rollback()
+        return _users_error("exists")
     db.refresh(new_user)
 
     from app.core.user_utils import create_default_user_settings
@@ -127,42 +150,83 @@ async def user_detail(user_id: int, request: Request, db: Session = Depends(get_
 @router.post("/users/{user_id}/settings")
 async def update_user_settings(
     user_id: int,
-    digest_preference_id: int = Form(...),
+    request: Request,
+    digest_preference_id: str = Form(...),
     telegram_channel_id: str = Form(None),
-    digest_interval_hours: int = Form(...),
-    phone_numbers: list[str] = Form([]),
-    phone_display_names: list[str] = Form([]),
+    digest_interval_hours: str = Form(...),
     db: Session = Depends(get_db),
 ):
     """Update user settings with multi-channel support"""
+    form = await request.form()
+    form_items = form.multi_items()
+    # The settings form posts repeated keys; cached pages may still send the
+    # old bracketed spellings, so merge both in document order.
+    phone_numbers = [
+        value
+        for key, value in form_items
+        if key in ("phone_numbers", "phone_numbers[]") and isinstance(value, str)
+    ]
+    phone_display_names = [
+        value
+        for key, value in form_items
+        if key in ("phone_display_names", "phone_display_names[]")
+        and isinstance(value, str)
+    ]
+
     logger.info(
         f"Updating user settings for user {user_id}: digest_preference_id={digest_preference_id}, "
         f"telegram_channel_id={telegram_channel_id}, digest_interval_hours={digest_interval_hours}, "
         f"phone_numbers={phone_numbers}"
     )
 
+    def _settings_error(code: str) -> RedirectResponse:
+        return RedirectResponse(
+            url=f"/admin/users/{user_id}?error={code}", status_code=303
+        )
+
     user = repository_factory.get_user_repository().get_by_id_or_404(db, user_id)
-    user.digest_preference_id = digest_preference_id
-    user.telegram_channel_id = telegram_channel_id
-    user.digest_interval_hours = digest_interval_hours
 
+    try:
+        interval_hours = int(digest_interval_hours.strip())
+    except ValueError:
+        return _settings_error("invalid_interval")
+    if not 1 <= interval_hours <= 168:
+        return _settings_error("invalid_interval")
+
+    try:
+        preference_id = int(digest_preference_id.strip())
+    except ValueError:
+        return _settings_error("invalid_preference")
     digest_preference = repository_factory.get_digest_preference_repository().get_by_id(
-        db, digest_preference_id
+        db, preference_id
     )
+    if digest_preference is None:
+        return _settings_error("invalid_preference")
 
-    if digest_preference and digest_preference.name == "whatsapp":
+    normalized_phones: list[tuple[str, str | None]] = []
+    for i, raw_number in enumerate(phone_numbers):
+        if not raw_number.strip():
+            continue  # blank form row — ignored, not an error
+        digits = "".join(ch for ch in raw_number if ch.isdigit())
+        if not 8 <= len(digits) <= 15:
+            return _settings_error("invalid_phone")
+        display_name = (
+            phone_display_names[i].strip() if i < len(phone_display_names) else ""
+        )
+        normalized_phones.append((digits, display_name or None))
+
+    user.digest_preference_id = preference_id
+    channel_id = (telegram_channel_id or "").strip()
+    user.telegram_channel_id = channel_id or None
+    user.digest_interval_hours = interval_hours
+
+    if digest_preference.name == "whatsapp":
         whatsapp_phone_repo = repository_factory.get_whatsapp_phone_repository()
         existing_phones = whatsapp_phone_repo.get_active_phones_for_user(db, user_id)
         for phone in existing_phones:
             whatsapp_phone_repo.deactivate_phone(db, phone.id)
-        for i, phone_number in enumerate(phone_numbers):
-            if phone_number.strip():
-                display_name = (
-                    phone_display_names[i] if i < len(phone_display_names) else None
-                )
-                whatsapp_phone_repo.create_phone(
-                    db, user_id, phone_number.strip(), display_name
-                )
+        for phone_number, display_name in normalized_phones:
+            whatsapp_phone_repo.create_phone(db, user_id, phone_number, display_name)
 
     db.commit()
     logger.info(f"Successfully updated user settings for user {user_id}")

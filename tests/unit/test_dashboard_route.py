@@ -20,7 +20,9 @@ def client():
 
 def test_dashboard_requires_authentication():
     """Test that the dashboard redirects to login without an admin session."""
-    response = TestClient(app, follow_redirects=False).get("/")
+    response = TestClient(app, follow_redirects=False).get(
+        "/", headers={"Accept": "text/html"}
+    )
 
     assert response.status_code == 303
     assert response.headers["location"] == "/admin/login"

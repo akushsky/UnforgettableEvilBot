@@ -1,10 +1,12 @@
+from datetime import UTC, datetime
+
 import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, Form, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.auth.admin_auth import get_admin_auth_dependency
+from app.auth.admin_auth import AdminAuthRoute, get_admin_auth_dependency
 from app.core.digest_delivery import has_digest_delivery_channel
 from app.core.repository_factory import repository_factory
 from app.database.connection import get_db
@@ -20,6 +22,7 @@ router = APIRouter(
     prefix="/admin",
     tags=["web-admin"],
     dependencies=[Depends(get_admin_auth_dependency)],
+    route_class=AdminAuthRoute,
 )
 
 
@@ -62,6 +65,9 @@ async def add_monitored_chat(
 ):
     """Add a chat for monitoring"""
     repository_factory.get_user_repository().get_by_id_or_404(db, user_id)
+
+    # The column is String(200) — truncate instead of letting the database raise.
+    chat_name = chat_name[:200]
 
     existing_chat = (
         repository_factory.get_monitored_chat_repository().get_by_user_and_chat_id(
@@ -420,6 +426,46 @@ async def update_user_whatsapp_status(user_id: int, db: Session = Depends(get_db
     )
 
 
+@router.post("/users/{user_id}/whatsapp/cleanup")
+async def cleanup_user_whatsapp_session(user_id: int, db: Session = Depends(get_db)):
+    """Reset the user's WhatsApp pairing state.
+
+    Deletes the bridge-side session (the only place session files may be
+    removed) so the user can pair again from scratch.
+    """
+    user = repository_factory.get_user_repository().get_by_id_or_404(db, user_id)
+
+    try:
+        whatsapp_service = get_whatsapp_service()
+        result = await whatsapp_service.cleanup_session(user_id)
+    except Exception as e:
+        logger.error(f"WhatsApp session cleanup failed for user {user_id}: {e}")
+        return JSONResponse(
+            status_code=502,
+            content={
+                "status": "error",
+                "message": f"Не удалось сбросить сессию WhatsApp: {e!s}",
+            },
+        )
+
+    if not result.get("ok"):
+        error_message = result.get("error") or "WhatsApp bridge cleanup failed"
+        logger.warning(
+            f"WhatsApp session cleanup for user {user_id} failed: {error_message}"
+        )
+        return JSONResponse(
+            status_code=502,
+            content={"status": "error", "message": error_message},
+        )
+
+    # The session folder is gone — the stored flag would otherwise stay True.
+    user.whatsapp_connected = False
+    user.updated_at = datetime.now(UTC)
+    db.commit()
+    logger.info(f"WhatsApp session cleaned up for user {user_id}")
+    return JSONResponse({"status": "success"})
+
+
 # --- Digest routes ---
 
 
@@ -536,7 +582,14 @@ async def get_storage_stats(db: Session = Depends(get_db)):
         from app.core.data_cleanup import cleanup_service
 
         stats = await cleanup_service.get_storage_stats(db)
-        return JSONResponse(content={"status": "success", "storage_stats": stats})
+        preview = await cleanup_service.preview_cleanup(db)
+        return JSONResponse(
+            content={
+                "status": "success",
+                "storage_stats": stats,
+                "preview": preview,
+            }
+        )
     except Exception as e:
         return JSONResponse(
             status_code=500,
@@ -607,6 +660,19 @@ async def update_user_cleanup_settings(
     """Update user cleanup settings"""
     try:
         repository_factory.get_user_repository().get_by_id_or_404(db, user_id)
+
+        if not 1 <= int(min_importance_level) <= 5 or not (
+            1 <= int(max_message_age_hours) <= 8760
+        ):
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "status": "error",
+                    "message": "Недопустимые настройки: уровень важности должен быть "
+                    "от 1 до 5, а возраст сообщений — от 1 до 8760 часов",
+                },
+            )
+
         from app.core.user_utils import get_user_settings
 
         user_settings = get_user_settings(user_id, db)

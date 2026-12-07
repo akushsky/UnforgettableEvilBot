@@ -4,7 +4,8 @@ import secrets
 import time
 
 from fastapi import HTTPException, Request, Response, status
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.routing import APIRoute
 from fastapi.templating import Jinja2Templates
 
 from config.logging_config import get_logger
@@ -20,6 +21,43 @@ templates = Jinja2Templates(directory="web/templates")
 # in-memory revocation set for the lifetime of the process.
 ADMIN_SESSION_TTL_SECONDS = 8 * 60 * 60
 _revoked_sessions: set[str] = set()
+
+
+class AdminSessionExpiredError(HTTPException):
+    """401 for admin API calls made without a valid session.
+
+    Routers mounted with AdminAuthRoute turn this into the admin-UI contract
+    body {"detail": ..., "login_url": ...}; routers without it still answer a
+    correct {"detail": "Admin authentication required"} 401 through the
+    default HTTPException handler.
+    """
+
+    def __init__(self):
+        super().__init__(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Admin authentication required",
+        )
+
+
+class AdminAuthRoute(APIRoute):
+    """Answer expired admin sessions with the contract JSON on admin routers."""
+
+    def get_route_handler(self):
+        original_route_handler = super().get_route_handler()
+
+        async def admin_session_handler(request: Request) -> Response:
+            try:
+                return await original_route_handler(request)
+            except AdminSessionExpiredError as exc:
+                return JSONResponse(
+                    status_code=exc.status_code,
+                    content={
+                        "detail": "Admin authentication required",
+                        "login_url": "/admin/login",
+                    },
+                )
+
+        return admin_session_handler
 
 
 def _session_signature(session_id: str, expires_at: str) -> str:
@@ -82,12 +120,16 @@ def require_admin_auth(request: Request) -> bool:
         if request.url.path == "/admin/login" and request.method == "POST":
             return True  # Allow login attempts
 
-        # Redirect to login page
-        raise HTTPException(
-            status_code=status.HTTP_303_SEE_OTHER,
-            detail="Admin authentication required",
-            headers={"Location": "/admin/login"},
-        )
+        accept = request.headers.get("accept", "")
+        if "text/html" in accept:
+            # Browser navigation — send it to the login page.
+            raise HTTPException(
+                status_code=status.HTTP_303_SEE_OTHER,
+                detail="Admin authentication required",
+                headers={"Location": "/admin/login"},
+            )
+        # API/fetch call — answered as JSON by AdminAuthRoute.
+        raise AdminSessionExpiredError()
     return True
 
 

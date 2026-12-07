@@ -178,6 +178,77 @@ class DataCleanupService:
             self.logger.error(f"Error getting storage stats: {e}")
             return {"error": str(e)}
 
+    async def preview_cleanup(self, db: Session) -> dict[str, int]:
+        """Count what run_full_cleanup would delete — deletes nothing.
+
+        Same rules: messages older than each user's max_message_age_hours in
+        that user's active chats, digests older than CLEANUP_OLD_MESSAGES_DAYS,
+        system logs older than CLEANUP_OLD_SYSTEM_LOGS_DAYS. retention_hours
+        is the smallest max_message_age_hours among users with active chats.
+        """
+        from app.models.database import WhatsAppMessage
+
+        messages_to_delete = 0
+        retention_hours: list[int] = []
+
+        users = repository_factory.get_user_repository().iter_all(db)
+        chat_repository = repository_factory.get_monitored_chat_repository()
+        settings_repository = repository_factory.get_user_settings_repository()
+
+        for user in users:
+            user_chats = chat_repository.get_active_chats_for_user(db, user.id)
+            if not user_chats:
+                continue
+
+            user_setting = settings_repository.get_by_user_id(db, user.id)
+            try:
+                max_age_hours = (
+                    int(user_setting.max_message_age_hours)
+                    if user_setting is not None
+                    else 24
+                )
+            except (TypeError, ValueError):
+                max_age_hours = 24
+
+            retention_hours.append(max_age_hours)
+            cutoff_time = datetime.now(UTC) - timedelta(hours=max_age_hours)
+            chat_ids = [chat.id for chat in user_chats]
+
+            messages_to_delete += (
+                db.query(WhatsAppMessage)
+                .filter(
+                    WhatsAppMessage.chat_id.in_(chat_ids),
+                    WhatsAppMessage.timestamp < cutoff_time,
+                    WhatsAppMessage.is_processed.is_(True),
+                )
+                .count()
+            )
+
+        digests_cutoff = datetime.now(UTC) - timedelta(
+            days=settings.CLEANUP_OLD_MESSAGES_DAYS
+        )
+        digests_to_delete = (
+            repository_factory.get_digest_log_repository().get_old_digests_count(
+                db, digests_cutoff
+            )
+        )
+
+        logs_cutoff = datetime.now(UTC) - timedelta(
+            days=settings.CLEANUP_OLD_SYSTEM_LOGS_DAYS
+        )
+        system_logs_to_delete = (
+            repository_factory.get_system_log_repository().get_old_logs_count(
+                db, logs_cutoff
+            )
+        )
+
+        return {
+            "messages_to_delete": messages_to_delete,
+            "digests_to_delete": digests_to_delete,
+            "system_logs_to_delete": system_logs_to_delete,
+            "retention_hours": min(retention_hours) if retention_hours else 24,
+        }
+
     async def run_full_cleanup(self) -> dict[str, Any]:
         """Run full cleanup of all data types"""
         try:

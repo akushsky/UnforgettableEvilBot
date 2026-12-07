@@ -1,3 +1,4 @@
+import math
 import time
 
 from fastapi import APIRouter, Form, HTTPException, Request
@@ -95,6 +96,22 @@ def _record_login_failure(peer: str, now: float):
         raise _too_many_requests(LOGIN_LOCKOUT_SECONDS)
 
 
+def _login_lockout_page(request: Request, retry_after: int) -> HTMLResponse:
+    """Login page with the throttling message, status 429 and Retry-After.
+
+    The login form is the only caller, so a raw JSON error would strand the
+    admin on a broken page — render the page with the wait time instead.
+    """
+    minutes = max(1, math.ceil(retry_after / 60))
+    response = get_admin_login_page_with_error(
+        request,
+        f"Слишком много попыток входа. Повторите через {minutes} мин.",
+    )
+    response.status_code = 429
+    response.headers["Retry-After"] = str(retry_after)
+    return response
+
+
 @router.get("/login", response_class=HTMLResponse)
 async def admin_login_page(request: Request):
     """Admin login page"""
@@ -107,7 +124,13 @@ async def admin_login(request: Request, password: str = Form(...)):
     peer = _client_peer(request)
     now = time.time()
     _prune_login_state(now)
-    _check_login_allowed(peer, now)
+    try:
+        _check_login_allowed(peer, now)
+    except HTTPException as exc:
+        if exc.status_code == 429:
+            retry_after = int((exc.headers or {}).get("Retry-After", "60"))
+            return _login_lockout_page(request, retry_after)
+        raise
 
     if verify_admin_password(password):
         _record_login_success(peer)
@@ -122,7 +145,13 @@ async def admin_login(request: Request, password: str = Form(...)):
         )
         return response
     else:
-        _record_login_failure(peer, now)
+        try:
+            _record_login_failure(peer, now)
+        except HTTPException as exc:
+            if exc.status_code == 429:
+                retry_after = int((exc.headers or {}).get("Retry-After", "60"))
+                return _login_lockout_page(request, retry_after)
+            raise
         return get_admin_login_page_with_error(request, "Invalid admin password")
 
 

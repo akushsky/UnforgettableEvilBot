@@ -166,6 +166,7 @@ class TestAdminAuth:
         mock_request.cookies = {}
         mock_request.url.path = "/admin/users"
         mock_request.method = "GET"
+        mock_request.headers = {"accept": "text/html"}
 
         with pytest.raises(HTTPException) as exc_info:
             require_admin_auth(mock_request)

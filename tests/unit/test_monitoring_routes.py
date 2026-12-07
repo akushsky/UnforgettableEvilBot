@@ -20,12 +20,12 @@ def client():
 
 
 def test_metrics_route_requires_authentication():
-    """Test that /metrics redirects to login without an admin session."""
+    """Test that /metrics answers 401 JSON without an admin session."""
     with TestClient(app, follow_redirects=False) as unauthenticated_client:
         response = unauthenticated_client.get("/metrics")
 
-    assert response.status_code == 303
-    assert response.headers["location"] == "/admin/login"
+    assert response.status_code == 401
+    assert response.json() == {"detail": "Admin authentication required"}
 
 
 @patch("app.api.monitoring.process_start_time", 0)
