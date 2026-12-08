@@ -30,6 +30,7 @@ from app.models.database import (
     WhatsAppMessage,
 )
 from app.whatsapp.service import BRIDGE_TIMEOUTS, WhatsAppService
+from config.settings import settings
 from main import app
 
 SETTINGS_BASE = [
@@ -722,7 +723,12 @@ class TestLoginLockoutPage:
         assert "мин." in response.text
         assert response.headers["Retry-After"] == "900"
 
-    def test_attempt_budget_render_login_page_with_429(self, unauthenticated_client):
+    def test_attempt_budget_render_login_page_with_429(
+        self, unauthenticated_client, monkeypatch
+    ):
+        # CI exports its own ADMIN_PASSWORD and conftest only sets a default,
+        # so pin the password here instead of relying on the environment.
+        monkeypatch.setattr(settings, "ADMIN_PASSWORD", "test-password")
         for _ in range(10):
             response = unauthenticated_client.post(
                 "/admin/login",
