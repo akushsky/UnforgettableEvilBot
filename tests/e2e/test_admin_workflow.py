@@ -44,11 +44,20 @@ def test_login_with_invalid_credentials(client):
 
 @pytest.mark.e2e
 def test_users_page_requires_auth(client):
-    """GET /admin/users without auth redirects to login."""
-    response = client.get("/admin/users", follow_redirects=False)
+    """GET /admin/users without auth: 303 for a browser, 401 for fetch."""
+    response = client.get(
+        "/admin/users",
+        headers={"Accept": "text/html"},
+        follow_redirects=False,
+    )
     assert response.status_code == 303
     assert "Location" in response.headers
     assert "/admin/login" in response.headers["Location"]
+
+    # A fetch call sends no text/html Accept header and gets the JSON contract.
+    api_response = client.get("/admin/users", follow_redirects=False)
+    assert api_response.status_code == 401
+    assert api_response.json()["login_url"] == "/admin/login"
 
 
 @pytest.mark.e2e
@@ -124,6 +133,10 @@ def test_logout_clears_session(authenticated_client):
     response = authenticated_client.get("/admin/logout", follow_redirects=False)
     assert response.status_code == 303
 
-    users_response = authenticated_client.get("/admin/users", follow_redirects=False)
+    users_response = authenticated_client.get(
+        "/admin/users",
+        headers={"Accept": "text/html"},
+        follow_redirects=False,
+    )
     assert users_response.status_code == 303
     assert "/admin/login" in users_response.headers.get("Location", "")
