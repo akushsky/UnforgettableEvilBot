@@ -206,7 +206,9 @@ session took over — log the other session out or re-pair. Reconnect budget is
 shows `failed to decrypt message` with `SignalError: decryptPreKey failed: unknown prekey`
 (`messageType: pkmsg`) or `SignalError: no sender key record` (`messageType: skmsg`).
 Senders retry 2-4 times and every attempt fails. Chats look busy on the phone while the
-digest stays thin. The bridge alert monitor reports undecryptable drops on Telegram.
+digest stays thin. The bridge alert monitor reports undecryptable drops on Telegram
+once `BRIDGE_ALERT_UNDECRYPTABLE_DELTA` (default 10) of them land inside
+`BRIDGE_ALERT_UNDECRYPTABLE_WINDOW_SECONDS` (default 3600); single drops stay silent.
 
 **Root cause seen on 2026-12-07**: a "reset Signal state" run (deleting `session-*`,
 `sender-key-*`, `pre-key-*` while keeping `creds.json`) removed the local private halves

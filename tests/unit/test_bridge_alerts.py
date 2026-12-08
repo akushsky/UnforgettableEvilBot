@@ -96,6 +96,19 @@ def fail(error: str = "connection refused", status_code: int | None = None) -> d
     return result
 
 
+class FakeClock:
+    """Monotonic clock the tests move by hand."""
+
+    def __init__(self, start: float = 0.0):
+        self.now = start
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
 class TestParseMetrics:
     def test_realistic_exposition_with_labels(self):
         samples = parse_metrics(exposition(undecryptable=7, outbox=12))
@@ -127,17 +140,37 @@ class TestUndecryptableRule:
         await monitor.check_once()
         admin_recipient.send_notification.assert_not_called()
 
-    async def test_rise_alerts(self, admin_recipient):
+    async def test_single_drop_does_not_alert(self, admin_recipient):
+        """One drop per poll is normal noise after a re-pair."""
         monitor = make_monitor(
-            [ok(exposition(undecryptable=10)), ok(exposition(undecryptable=13))],
+            [ok(exposition(undecryptable=0)), ok(exposition(undecryptable=1))],
+            admin_recipient,
+        )
+        await monitor.check_once()
+        await monitor.check_once()
+        admin_recipient.send_notification.assert_not_called()
+
+    async def test_below_threshold_no_alert(self, admin_recipient):
+        monitor = make_monitor(
+            [ok(exposition(undecryptable=10)), ok(exposition(undecryptable=19))],
+            admin_recipient,
+        )
+        await monitor.check_once()
+        await monitor.check_once()
+        admin_recipient.send_notification.assert_not_called()
+
+    async def test_burst_at_threshold_alerts(self, admin_recipient):
+        monitor = make_monitor(
+            [ok(exposition(undecryptable=10)), ok(exposition(undecryptable=20))],
             admin_recipient,
         )
         await monitor.check_once()
         await monitor.check_once()
         assert admin_recipient.send_notification.call_count == 1
         message = admin_recipient.send_notification.call_args[0][1]
-        assert "недешифруемые" in message.lower() or "🔐" in message
-        assert "+3" in message
+        assert "недешифруемые" in message.lower()
+        assert "🔐" in message
+        assert "+10" in message
 
     async def test_no_rise_no_alert(self, admin_recipient):
         monitor = make_monitor(
@@ -167,7 +200,7 @@ class TestUndecryptableRule:
             [
                 ok(exposition(undecryptable=50)),
                 ok(exposition(undecryptable=2)),  # restarted: no alert
-                ok(exposition(undecryptable=3)),  # +1 vs new baseline: alert
+                ok(exposition(undecryptable=12)),  # +10 vs new baseline: alert
             ],
             admin_recipient,
         )
@@ -175,6 +208,57 @@ class TestUndecryptableRule:
         await monitor.check_once()
         admin_recipient.send_notification.assert_not_called()
         await monitor.check_once()
+        assert admin_recipient.send_notification.call_count == 1
+
+    async def test_drip_across_polls_reaches_threshold(self, admin_recipient):
+        """Ten drops of one per poll inside the window add up to an alert."""
+        responses = [ok(exposition(undecryptable=0))] + [
+            ok(exposition(undecryptable=i)) for i in range(1, 11)
+        ]
+        monitor = make_monitor(responses, admin_recipient)
+        for _ in responses:
+            await monitor.check_once()
+        assert admin_recipient.send_notification.call_count == 1
+
+    async def test_drops_older_than_window_expire(self, admin_recipient):
+        """The oldest drop leaves the window before the tenth arrives."""
+        clock = FakeClock()
+        responses = [ok(exposition(undecryptable=0))] + [
+            ok(exposition(undecryptable=i)) for i in range(1, 11)
+        ]
+        monitor = make_monitor(responses, admin_recipient, clock=clock)
+        for _ in responses:
+            await monitor.check_once()
+            clock.advance(400)
+        admin_recipient.send_notification.assert_not_called()
+
+    async def test_quiet_window_resolves_once(self, admin_recipient):
+        clock = FakeClock()
+        monitor = make_monitor(
+            [ok(exposition(undecryptable=0))] + [ok(exposition(undecryptable=10))] * 4,
+            admin_recipient,
+            clock=clock,
+        )
+        await monitor.check_once()  # baseline
+        await monitor.check_once()  # +10: fires
+        assert admin_recipient.send_notification.call_count == 1
+        await monitor.check_once()  # still inside the window: quiet
+        assert admin_recipient.send_notification.call_count == 1
+        clock.advance(3601)
+        await monitor.check_once()  # window empty: resolved
+        assert admin_recipient.send_notification.call_count == 2
+        assert "✅" in admin_recipient.send_notification.call_args[0][1]
+        await monitor.check_once()  # no second resolved
+        assert admin_recipient.send_notification.call_count == 2
+
+    async def test_threshold_is_configurable(self, admin_recipient):
+        with patch.object(settings, "BRIDGE_ALERT_UNDECRYPTABLE_DELTA", 3):
+            monitor = make_monitor(
+                [ok(exposition(undecryptable=0)), ok(exposition(undecryptable=3))],
+                admin_recipient,
+            )
+            await monitor.check_once()
+            await monitor.check_once()
         assert admin_recipient.send_notification.call_count == 1
 
 
@@ -301,33 +385,38 @@ class TestCooldownAndDedup:
     async def test_persistent_condition_not_renotified_within_cooldown(
         self, admin_recipient
     ):
+        clock = FakeClock()
         monitor = make_monitor(
             [
                 ok(exposition(undecryptable=0)),
-                ok(exposition(undecryptable=5)),
-                ok(exposition(undecryptable=9)),  # still rising, in cooldown
+                ok(exposition(undecryptable=10)),  # fires
+                ok(exposition(undecryptable=15)),  # still above, in cooldown
             ],
             admin_recipient,
             cooldown_seconds=3600,
+            clock=clock,
         )
         for _ in range(3):
             await monitor.check_once()
+            clock.advance(300)
         assert admin_recipient.send_notification.call_count == 1
 
     async def test_renotify_after_cooldown(self, admin_recipient):
+        clock = FakeClock()
         monitor = make_monitor(
             [
                 ok(exposition(undecryptable=0)),
-                ok(exposition(undecryptable=5)),
-                ok(exposition(undecryptable=9)),
+                ok(exposition(undecryptable=10)),  # fires
+                ok(exposition(undecryptable=20)),  # cooldown over: fires again
             ],
             admin_recipient,
             cooldown_seconds=3600,
+            clock=clock,
         )
         await monitor.check_once()
         await monitor.check_once()
-        with patch("time.monotonic", return_value=1e9):
-            await monitor.check_once()
+        clock.advance(3601)
+        await monitor.check_once()
         assert admin_recipient.send_notification.call_count == 2
 
 
@@ -486,7 +575,7 @@ class TestOpenAIFailureRule:
             monitor = make_monitor(
                 [
                     ok(exposition(undecryptable=0)),
-                    ok(exposition(undecryptable=3)),
+                    ok(exposition(undecryptable=10)),
                 ],
                 admin_recipient,
             )

@@ -8,6 +8,10 @@ endpoint, diffs the OpenAI counter, and notifies the admin on Telegram
 the numbers show trouble, with a per-key cooldown and one "resolved"
 notification when a persistent condition clears.
 
+Undecryptable drops are summed over a sliding window rather than per
+poll: a single drop is normal noise while sender keys are redistributed
+after a re-pair, and alerting on every one of them drowns the admin.
+
 State is in-memory only: the counters are process-lifetime too, so a
 restart on either side simply re-baselines.
 """
@@ -15,6 +19,8 @@ restart on either side simply re-baselines.
 import asyncio
 import re
 import time
+from collections import deque
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from prometheus_client.parser import text_string_to_metric_families
@@ -65,6 +71,7 @@ class BridgeAlertMonitor:
         telegram_service: TelegramService | None = None,
         interval_seconds: int | None = None,
         cooldown_seconds: int | None = None,
+        clock: Callable[[], float] | None = None,
     ):
         from app.dependencies import get_telegram_service, get_whatsapp_service
 
@@ -81,11 +88,17 @@ class BridgeAlertMonitor:
             else settings.BRIDGE_ALERT_COOLDOWN_SECONDS
         )
         self.is_running = False
+        # Every timestamp in the monitor comes from this clock, so tests can
+        # move time without touching the event loop's own clock.
+        self.clock = clock or time.monotonic
 
         # (kind, user_id) -> last seen counter value. A series that has
         # never been seen (first poll, new user) is baselined silently; a
         # value below the baseline means the bridge restarted.
         self._counter_baselines: dict[tuple[str, str], float] = {}
+        # user_id -> [(timestamp, rise)] of undecryptable drops inside the
+        # sliding window, oldest first.
+        self._undecryptable_window: dict[str, deque[tuple[float, float]]] = {}
         # user_id -> consecutive polls with outbox pending >= threshold
         self._outbox_strikes: dict[str, int] = {}
         # user_ids whose outbox gauge was present on the previous poll
@@ -173,10 +186,8 @@ class BridgeAlertMonitor:
                 if label_map.get("reason") != REASON_UNDECRYPTABLE:
                     continue
                 kind = "undecryptable"
-                delta_threshold = 1
             elif name == METRIC_RECONNECTS:
                 kind = "reconnects"
-                delta_threshold = settings.BRIDGE_ALERT_RECONNECT_DELTA
             else:
                 continue
 
@@ -189,23 +200,66 @@ class BridgeAlertMonitor:
 
             delta = value - baseline
             self._counter_baselines[key] = value
-            if delta >= delta_threshold:
+            if kind == "undecryptable":
+                await self._check_undecryptable(user_id, delta, value)
+            elif delta >= settings.BRIDGE_ALERT_RECONNECT_DELTA:
                 await self._alert(
                     f"{kind}:{user_id}",
-                    self._counter_message(kind, user_id, delta, value),
+                    self._reconnects_message(user_id, delta, value),
                 )
 
-    @staticmethod
-    def _counter_message(kind: str, user_id: str, delta: float, value: float) -> str:
-        if kind == "undecryptable":
-            return (
-                f"🚨 **Мост WhatsApp: недешифруемые сообщения**\n\n"
-                f"👤 Пользователь: {user_id}\n"
-                f"🔐 Пропущено сообщений: +{int(delta)} (всего {int(value)})\n"
-                f"⏰ {_timestamp()} UTC\n\n"
-                f"💡 Signal-сессия не смогла расшифровать входящие "
-                f"сообщения — проверьте логи моста."
+    async def _check_undecryptable(
+        self, user_id: str, delta: float, value: float
+    ) -> None:
+        """Undecryptable drops: threshold inside a sliding window -> alert.
+
+        A single drop per poll is normal noise (sender keys are still being
+        redistributed after a re-pair), so rises are summed over the last
+        window instead of compared per poll. An empty window is what
+        resolves the alert.
+        """
+        now = self.clock()
+        window = self._undecryptable_window.setdefault(user_id, deque())
+        if delta > 0:
+            window.append((now, delta))
+        cutoff = now - settings.BRIDGE_ALERT_UNDECRYPTABLE_WINDOW_SECONDS
+        while window and window[0][0] <= cutoff:
+            window.popleft()
+        in_window = sum(rise for _, rise in window)
+
+        key = f"undecryptable:{user_id}"
+        if in_window >= settings.BRIDGE_ALERT_UNDECRYPTABLE_DELTA:
+            await self._alert(
+                key, self._undecryptable_message(user_id, in_window, value)
             )
+        else:
+            await self._resolve(key, self._undecryptable_resolved_message(user_id))
+
+    @staticmethod
+    def _undecryptable_message(user_id: str, in_window: float, value: float) -> str:
+        minutes = max(1, settings.BRIDGE_ALERT_UNDECRYPTABLE_WINDOW_SECONDS // 60)
+        return (
+            f"🚨 **Мост WhatsApp: недешифруемые сообщения**\n\n"
+            f"👤 Пользователь: {user_id}\n"
+            f"🔐 Пропущено сообщений: +{int(in_window)} за {minutes} мин "
+            f"(всего {int(value)}, порог {settings.BRIDGE_ALERT_UNDECRYPTABLE_DELTA})\n"
+            f"⏰ {_timestamp()} UTC\n\n"
+            f"💡 Signal-сессия не смогла расшифровать входящие "
+            f"сообщения — проверьте логи моста."
+        )
+
+    @staticmethod
+    def _undecryptable_resolved_message(user_id: str) -> str:
+        minutes = max(1, settings.BRIDGE_ALERT_UNDECRYPTABLE_WINDOW_SECONDS // 60)
+        return (
+            f"✅ **Мост WhatsApp: недешифруемые сообщения прекратились**\n\n"
+            f"👤 Пользователь: {user_id}\n"
+            f"🔐 За {minutes} мин новых нерасшифрованных сообщений нет\n"
+            f"⏰ {_timestamp()} UTC"
+        )
+
+    @staticmethod
+    def _reconnects_message(user_id: str, delta: float, value: float) -> str:
         return (
             f"⚠️ **Мост WhatsApp: частые переподключения**\n\n"
             f"👤 Пользователь: {user_id}\n"
@@ -344,7 +398,7 @@ class BridgeAlertMonitor:
 
     async def _alert(self, key: str, text: str) -> None:
         """Send an alert unless the same key fired inside the cooldown."""
-        now = time.monotonic()
+        now = self.clock()
         last = self._last_notified.get(key)
         if (
             key in self._active

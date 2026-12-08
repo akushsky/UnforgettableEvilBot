@@ -130,6 +130,14 @@ class Settings:
         self.BRIDGE_ALERT_RECONNECT_DELTA = int(
             os.getenv("BRIDGE_ALERT_RECONNECT_DELTA", "3")
         )
+        # Undecryptable drops are counted over a sliding window: one drop per
+        # poll is expected noise after a re-pair, a real break is a stream.
+        self.BRIDGE_ALERT_UNDECRYPTABLE_DELTA = int(
+            os.getenv("BRIDGE_ALERT_UNDECRYPTABLE_DELTA", "10")
+        )
+        self.BRIDGE_ALERT_UNDECRYPTABLE_WINDOW_SECONDS = int(
+            os.getenv("BRIDGE_ALERT_UNDECRYPTABLE_WINDOW_SECONDS", "3600")
+        )
         self.BRIDGE_ALERT_UNREACHABLE_POLLS = int(
             os.getenv("BRIDGE_ALERT_UNREACHABLE_POLLS", "3")
         )
