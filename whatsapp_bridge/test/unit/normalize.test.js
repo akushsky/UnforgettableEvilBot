@@ -1,11 +1,13 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { NO_MESSAGE_FOUND_ERROR_TEXT, proto } from '@whiskeysockets/baileys';
 import {
   unwrapMessage,
   extractMessageContent,
   hasMedia,
   isProtocolMessage,
   isSkippable,
+  skipReason,
   jidKind,
   isLidJid,
   messageTimestampMs,
@@ -90,6 +92,40 @@ describe('isProtocolMessage / isSkippable', () => {
   });
   test('empty message skipped', () => {
     assert.equal(isSkippable({ key: { id: 'm', remoteJid: 'a@s.whatsapp.net' } }), true);
+  });
+});
+
+describe('skipReason', () => {
+  const { CIPHERTEXT, REVOKE } = proto.WebMessageInfo.StubType;
+  const stub = (over = {}) => ({
+    key: { id: 'm', remoteJid: 'a@s.whatsapp.net', fromMe: false },
+    messageStubType: CIPHERTEXT,
+    ...over,
+  });
+
+  test('no key', () => assert.equal(skipReason({}), 'no_key'));
+  test('own message', () => {
+    assert.equal(skipReason(baseMsg({ key: { id: 'm', remoteJid: 'a@s.whatsapp.net', fromMe: true } })), 'own');
+  });
+  test('protocol message', () => {
+    assert.equal(skipReason(baseMsg({ message: { protocolMessage: { type: 0 } } })), 'protocol');
+  });
+  test('forwarded message has no reason', () => assert.equal(skipReason(baseMsg()), null));
+
+  test('Signal error on the stub is undecryptable', () => {
+    assert.equal(skipReason(stub({ messageStubParameters: ['no sender key record'] })), 'undecryptable');
+  });
+  test('unknown prekey on the stub is undecryptable', () => {
+    assert.equal(skipReason(stub({ messageStubParameters: ['decryptPreKey failed: unknown prekey'] })), 'undecryptable');
+  });
+  test('nothing to decrypt is no_payload', () => {
+    assert.equal(skipReason(stub({ messageStubParameters: [NO_MESSAGE_FOUND_ERROR_TEXT] })), 'no_payload');
+  });
+  test('payload-less message without a stub is no_payload', () => {
+    assert.equal(skipReason({ key: { id: 'm', remoteJid: 'a@s.whatsapp.net' } }), 'no_payload');
+  });
+  test('non-ciphertext stub without payload is no_payload', () => {
+    assert.equal(skipReason(stub({ messageStubType: REVOKE, messageStubParameters: ['x'] })), 'no_payload');
   });
 });
 

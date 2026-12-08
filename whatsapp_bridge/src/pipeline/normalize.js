@@ -2,6 +2,10 @@
 // No I/O here — JID/LID resolution and chat names are injected so the
 // functions stay deterministic and unit-testable.
 
+import { NO_MESSAGE_FOUND_ERROR_TEXT, proto } from '@whiskeysockets/baileys';
+
+const CIPHERTEXT_STUB = proto.WebMessageInfo.StubType.CIPHERTEXT;
+
 const WRAPPER_KEYS = [
   'ephemeralMessage',
   'viewOnceMessage',
@@ -66,15 +70,28 @@ export function isProtocolMessage(msg) {
 }
 
 /**
- * Why a message is not forwarded, or null when it is. A message that arrives
- * without a decrypted payload ("undecryptable") means the Signal session for
- * that chat is broken, so it must be countable separately from our own
- * messages and protocol traffic.
+ * Why a message is not forwarded, or null when it is.
+ *
+ * A message without a payload is one of two things, and they must not share
+ * a counter:
+ *   - "undecryptable" — Baileys tried and Signal refused. The ciphertext stub
+ *     carries the Signal error text in messageStubParameters[0].
+ *   - "no_payload" — there was nothing to decrypt (unencrypted or unavailable
+ *     stanza, view-once). Signal was never called, so there is no error.
  */
 export function skipReason(msg) {
   if (!msg?.key) return 'no_key';
   if (msg.key.fromMe) return 'own';
-  if (!msg.message) return 'undecryptable';
+  if (!msg.message) {
+    // Baileys sets a CIPHERTEXT stub in exactly two cases: a failed decrypt
+    // (the stub text is the error) and nothing to decrypt (the stub text is
+    // NO_MESSAGE_FOUND_ERROR_TEXT).
+    const stubText = msg.messageStubType === CIPHERTEXT_STUB
+      ? msg.messageStubParameters?.[0]
+      : undefined;
+    const signalFailed = typeof stubText === 'string' && stubText !== NO_MESSAGE_FOUND_ERROR_TEXT;
+    return signalFailed ? 'undecryptable' : 'no_payload';
+  }
   if (isProtocolMessage(msg)) return 'protocol';
   return null;
 }

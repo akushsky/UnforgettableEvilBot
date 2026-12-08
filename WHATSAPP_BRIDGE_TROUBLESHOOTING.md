@@ -210,6 +210,11 @@ digest stays thin. The bridge alert monitor reports undecryptable drops on Teleg
 once `BRIDGE_ALERT_UNDECRYPTABLE_DELTA` (default 10) of them land inside
 `BRIDGE_ALERT_UNDECRYPTABLE_WINDOW_SECONDS` (default 3600); single drops stay silent.
 
+`bridge_messages_skipped_total{reason="no_payload"}` is a different thing: the stanza
+carried nothing to decrypt (unencrypted or unavailable message, view-once), Signal was
+never called and the alert monitor ignores it. Only `reason="undecryptable"` means a
+Signal session problem.
+
 **Root cause seen on 2026-12-07**: a "reset Signal state" run (deleting `session-*`,
 `sender-key-*`, `pre-key-*` while keeping `creds.json`) removed the local private halves
 of one-time pre-keys that the WhatsApp server still hands out to senders. The server keeps

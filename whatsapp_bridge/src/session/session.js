@@ -585,7 +585,9 @@ export class BridgeSession {
       if (reason) {
         this.metrics?.inc('bridge_messages_skipped_total', { user_id: this.userId, reason });
         if (reason === 'undecryptable') {
-          this.logger.warn('message arrived without a decrypted payload');
+          this.logger.warn('message could not be decrypted');
+        } else if (reason === 'no_payload') {
+          this.logger.warn('message arrived without an encrypted payload');
         }
         continue;
       }
